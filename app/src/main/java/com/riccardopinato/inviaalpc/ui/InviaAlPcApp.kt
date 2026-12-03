@@ -27,6 +27,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +55,12 @@ import com.riccardopinato.inviaalpc.TransferViewModel
 import com.riccardopinato.inviaalpc.monetization.AdaptiveBannerAd
 import com.riccardopinato.inviaalpc.monetization.MonetizationController
 import com.riccardopinato.inviaalpc.transfer.SharedItem
+import com.riccardopinato.inviaalpc.transfer.PcQrPairingClient
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.riccardopinato.inviaalpc.transfer.TransferContentKind
 import com.riccardopinato.inviaalpc.transfer.TransferDirection
 import com.riccardopinato.inviaalpc.transfer.TransferHistoryEntry
@@ -790,6 +797,63 @@ private fun ActiveSessionScreen(
     var confirmStop by remember {
         mutableStateOf(false)
     }
+    var pendingPcQr by remember { mutableStateOf<String?>(null) }
+    var pairingInProgress by remember { mutableStateOf(false) }
+    val pairingScope = rememberCoroutineScope()
+    val pcQrScanner = rememberLauncherForActivityResult(ScanContract()) { scan ->
+        pendingPcQr = scan.contents?.takeIf { it.isNotBlank() }
+    }
+
+    if (pendingPcQr != null) {
+        AlertDialog(
+            onDismissRequest = { if (!pairingInProgress) pendingPcQr = null },
+            title = { Text("Collegare questo PC?") },
+            text = {
+                Text(
+                    "Il telefono invierà al servizio di associazione soltanto " +
+                        "l'indirizzo locale cifrato e l'impronta del certificato. " +
+                        "Nessun PIN o file verrà caricato."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !pairingInProgress,
+                    onClick = {
+                        val scanned = pendingPcQr ?: return@TextButton
+                        pairingInProgress = true
+                        pairingScope.launch {
+                            val outcome = runCatching {
+                                withContext(Dispatchers.IO) {
+                                    PcQrPairingClient.complete(
+                                        scannedPayload = scanned,
+                                        expectedOrigin = BuildConfig.PC_QR_PAIRING_ORIGIN,
+                                        session = session
+                                    )
+                                }
+                            }
+                            pairingInProgress = false
+                            pendingPcQr = null
+                            Toast.makeText(
+                                context,
+                                if (outcome.isSuccess) {
+                                    "Associazione inviata. Continua dal PC."
+                                } else {
+                                    "QR non valido o associazione non riuscita."
+                                },
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                ) { Text("Conferma") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !pairingInProgress,
+                    onClick = { pendingPcQr = null }
+                ) { Text("Annulla") }
+            }
+        )
+    }
 
     if (confirmStop) {
         AlertDialog(
@@ -864,6 +928,26 @@ private fun ActiveSessionScreen(
             Spacer(Modifier.height(10.dp))
 
             SessionStatusChip(session.status)
+        }
+
+        if (BuildConfig.PC_QR_PAIRING_ORIGIN.startsWith("https://")) {
+            item {
+                Button(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        pcQrScanner.launch(
+                            ScanOptions()
+                                .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                                .setPrompt("Inquadra il QR mostrato sul PC")
+                                .setBeepEnabled(false)
+                        )
+                    }
+                ) {
+                    AppIcon(R.drawable.ic_qr, null, Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Scansiona QR del PC")
+                }
+            }
         }
 
         item {
