@@ -106,9 +106,17 @@ export function createApp() {
 
     if (pathname === "/api/qr" && req.method === "POST") {
       try {
-        const { qr } = await bodyJson(req);
+        const { qr, browserSecret } = await bodyJson(req);
         if (typeof qr !== "string" || qr.length > 1200 || qr.length < 50) {
           return reject(res, 400);
+        }
+        const decoded = JSON.parse(qr);
+        const session = typeof decoded.id === "string" ? sessions.get(decoded.id) : null;
+        if (!session || session.consumed || !bearerValid(browserSecret, session.browserSecret) ||
+            decoded.v !== 1 || decoded.pub !== session.publicKey ||
+            typeof decoded.origin !== "string" ||
+            !/^https:\/\/[^/]+$/i.test(decoded.origin)) {
+          return reject(res, 404);
         }
         const data = await QRCode.toBuffer(qr, {
           type: "png", width: 360, margin: 2, errorCorrectionLevel: "M"
