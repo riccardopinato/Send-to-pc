@@ -1,6 +1,8 @@
 package com.riccardopinato.inviaalpc
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AppLocalizationTest {
@@ -51,17 +53,72 @@ class AppLocalizationTest {
     }
 
     @Test
-    fun pcBrowserInstructionsExistForEverySupportedLanguage() {
+    fun securityCopyMatchesTlsTransport() {
+        AppLanguage.entries.forEach {
+            language ->
+            assertFalse(
+                AppText.get(
+                    language,
+                    "unsafe_wifi"
+                ).contains(
+                    "HTTP",
+                    ignoreCase = true
+                )
+            )
+
+            assertFalse(
+                AppText.get(
+                    language,
+                    "browser_private_wifi"
+                ).contains(
+                    "HTTP",
+                    ignoreCase = true
+                )
+            )
+        }
+    }
+
+    @Test
+    fun localNetworkAndStorageCopyMatchesRuntime() {
+        AppLanguage.entries.forEach {
+            language ->
+            assertTrue(
+                AppText.get(
+                    language,
+                    "onboarding_step1_body"
+                ).contains(
+                    "Ethernet",
+                    ignoreCase = true
+                )
+            )
+
+            assertTrue(
+                AppText.get(
+                    language,
+                    "browser_save_path"
+                ).contains(
+                    "Download/Send to PC"
+                )
+            )
+
+            assertFalse(
+                AppText.get(
+                    language,
+                    "waiting_pc"
+                ).contains(
+                    "QR",
+                    ignoreCase = true
+                )
+            )
+        }
+    }
+
+    @Test
+    fun pcBrowserFallbackInstructionsAreTranslated() {
         AppLanguage.entries.forEach { language ->
             val instructions = AppText.get(language, "pc_browser_steps")
             org.junit.Assert.assertTrue(
-                "Missing PC browser steps for ${language.code}",
-                instructions.isNotBlank() && instructions != "pc_browser_steps"
-            )
-            org.junit.Assert.assertFalse(
-                "Old QR hint remains in ${language.code}",
-                AppText.get(language, "waiting_pc")
-                    .contains("QR", ignoreCase = true)
+                instructions != "pc_browser_steps" && instructions.contains("HTTPS")
             )
         }
     }
