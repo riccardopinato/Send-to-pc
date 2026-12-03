@@ -177,7 +177,11 @@ class LocalTlsIdentity {
                     KeyProperties.PURPOSE_VERIFY
             )
                 .setKeySize(2048)
+                // Conscrypt may require raw RSA signatures for the
+                // pre-hashed TLS transcript. SHA digests remain enabled
+                // for normal signatures and self-signed X.509 creation.
                 .setDigests(
+                    KeyProperties.DIGEST_NONE,
                     KeyProperties.DIGEST_SHA256,
                     KeyProperties.DIGEST_SHA384,
                     KeyProperties.DIGEST_SHA512
@@ -229,8 +233,10 @@ class LocalTlsIdentity {
         private const val ANDROID_KEYSTORE =
             "AndroidKeyStore"
 
+        // Key use authorizations are immutable. Retain the old alias
+        // untouched for rollback; v2 creates a new TLS certificate.
         private const val KEY_ALIAS =
-            "send_to_pc_local_tls_v1"
+            "send_to_pc_local_tls_v2"
 
         private const val CERT_SUBJECT =
             "CN=Send to PC Local"
