@@ -27,25 +27,25 @@ import javax.net.ssl.X509TrustManager
 class LocalTlsHandshakeInstrumentedTest {
 
     @Test
-    fun keystoreV2AllowsRawRsaTlsSignature() {
+    fun keystoreV3AllowsRawEcdsaTlsSignature() {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         val identity = LocalTlsIdentity()
-        val key = store.getKey("send_to_pc_local_tls_v2", null) as PrivateKey
-        val certificate = store.getCertificate("send_to_pc_local_tls_v2") as X509Certificate
+        val key = store.getKey("send_to_pc_local_tls_v3", null) as PrivateKey
+        val certificate = store.getCertificate("send_to_pc_local_tls_v3") as X509Certificate
         assertEquals(
             identity.certificateFingerprintSha256,
             LocalTlsIdentity.sha256Fingerprint(certificate)
         )
         val challenge = ByteArray(32) { it.toByte() }
-        val signature = Signature.getInstance("NONEwithRSA").apply {
+        val signature = Signature.getInstance("NONEwithECDSA").apply {
             initSign(key)
             update(challenge)
         }.sign()
-        val verified = Signature.getInstance("NONEwithRSA").apply {
+        val verified = Signature.getInstance("NONEwithECDSA").apply {
             initVerify(certificate.publicKey)
             update(challenge)
         }.verify(signature)
-        org.junit.Assert.assertTrue("Android Keystore raw RSA signature rejected", verified)
+        org.junit.Assert.assertTrue("Android Keystore raw ECDSA signature rejected", verified)
     }
 
     @Test
