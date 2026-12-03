@@ -9,7 +9,22 @@ import QRCode from "qrcode";
 const MAX_ACTIVE = 1_000;
 const TTL_MS = 120_000;
 const MAX_BODY_BYTES = 16_384;
+const MAX_CREATIONS_PER_MINUTE = 20;
 const sessions = new Map();
+const creationWindows = new Map();
+
+function allowCreate(remoteAddress) {
+  const now = Date.now();
+  const address = remoteAddress || "unknown";
+  const entry = creationWindows.get(address);
+  if (!entry || now >= entry.expiresAt) {
+    creationWindows.set(address, { attempts: 1, expiresAt: now + 60_000 });
+    return true;
+  }
+  if (entry.attempts >= MAX_CREATIONS_PER_MINUTE) return false;
+  entry.attempts++;
+  return true;
+}
 
 function json(res, code, payload) {
   const data = JSON.stringify(payload);
@@ -32,6 +47,9 @@ function sweep() {
   const now = Date.now();
   for (const [id, entry] of sessions) {
     if (entry.expiresAt <= now || entry.consumed) sessions.delete(id);
+  }
+  for (const [address, entry] of creationWindows) {
+    if (entry.expiresAt <= now) creationWindows.delete(address);
   }
 }
 
@@ -112,6 +130,7 @@ export function createApp() {
     }
 
     if (pathname === "/api/pair" && req.method === "POST") {
+      if (!allowCreate(req.socket.remoteAddress)) return reject(res, 429);
       if (sessions.size >= MAX_ACTIVE) return reject(res, 503);
       try {
         const { publicKey } = await bodyJson(req);
