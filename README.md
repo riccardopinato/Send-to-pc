@@ -110,3 +110,7 @@ Vedi [ROADMAP.md](ROADMAP.md).
 ## Template Notion
 
 [Catalogo di ricerca](docs/TEMPLATE_NOTION/README.md), senza template importati o acquisti attivati.
+
+## Factory Release Kit v1
+
+[Manifest e gate della pubblicazione](release-kit/README.md) (inventario e controllo CI, non certificazione Store).
