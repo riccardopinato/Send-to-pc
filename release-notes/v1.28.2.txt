@@ -1,0 +1,33 @@
+Send to PC 1.28.2 — TLS compatibility QA candidate (versionCode 46)
+
+SOURCE: based on current main (PR #40 and PR #38), reconciled with
+v1.28.1 source SHA 76f96e598897858d434cfb3e5a8c3c307a9282f8.
+
+- Retained v1.28.0/1.28.1 Quick Connect root endpoint, short URL and
+  connection code; kept bidirectional file/text/link transfer semantics.
+- Recovered v1.28.1 transfer reliability fixes: final-chunk retry
+  idempotency, completed URI cleanup, transfer speed and LAN discovery.
+- Kept the browser-first LAN session UX, without a phone-generated QR.
+- HTTPS/AndroidKeyStore change: v2 key alias authorizes raw RSA
+  signing (DIGEST_NONE) as well as SHA-256/384/512; the old alias stays
+  untouched, enabling rollback to a previous APK.
+- Explicit TLS handshake logs and on-device TLS1.2/raw-RSA tests.
+- Persistent-signed QA branch can create APK/AAB with test ads
+  without marking the build Store-ready.
+- versionName 1.28.2, versionCode 46, package unchanged.
+
+IMPORTANT — TLS CERTIFICATE ROTATION:
+The new AndroidKeystore alias creates a new local HTTPS certificate.
+The SHA-256 fingerprint displayed by the phone changes; compare this
+new fingerprint in the PC browser before approving the self-signed
+certificate warning. Do not ignore a mismatch.
+
+COMPATIBILITY:
+- Do not uninstall the existing app or clear data for QA.
+- An in-place update requires the same APK signing certificate and
+  versionCode > installed versionCode. The installed v1.28.0 certificate
+  and versionCode must be verified on the device.
+- The APK is not released or certified until CI, signed artifact
+  identity, and physical Chrome/Edge/transfer tests have passed.
+
+STATUS: SOURCE CANDIDATE. NO PHYSICAL PASS CLAIMED.
