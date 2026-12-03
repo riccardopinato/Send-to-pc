@@ -97,6 +97,7 @@ object TlsHealthProbe {
         val duringProbeServerError = lastServerFailure.get()
         return buildString {
             appendLine("Send to PC — diagnostica HTTPS locale")
+            appendLine("Endpoint locale: ${session.localIp}:${session.port}")
             appendLine("Protocollo Android: TLS 1.2 / TLS 1.3")
             results.forEach { appendLine(it) }
             append("Errore server prima del test: ")
