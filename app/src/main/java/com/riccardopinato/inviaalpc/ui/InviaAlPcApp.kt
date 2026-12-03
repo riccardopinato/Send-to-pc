@@ -856,7 +856,7 @@ private fun ActiveSessionScreen(
                         TransferStatus.STOPPED ->
                             tr("session_stopped")
                     },
-                iconRes = R.drawable.ic_qr,
+                iconRes = R.drawable.ic_devices,
                 containerColor = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer
             )
@@ -880,18 +880,30 @@ private fun ActiveSessionScreen(
                             .padding(22.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    Text(
+                        tr("pc_browser_steps"),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(Modifier.height(12.dp))
+
                     Surface(
-                        shape = RoundedCornerShape(22.dp),
-                        color = Color.White,
-                        tonalElevation = 0.dp
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer
                     ) {
-                        QrCodeView(
-                            text = session.url,
-                            modifier =
-                                Modifier
-                                    .padding(14.dp)
-                                    .size(224.dp)
-                        )
+                        SelectionContainer {
+                            Text(
+                                session.url,
+                                modifier = Modifier.padding(14.dp),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
 
                     Spacer(Modifier.height(18.dp))
@@ -1085,14 +1097,6 @@ private fun ActiveSessionScreen(
                     )
                 }
             }
-        }
-
-        item {
-            Text(
-                session.url,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
 
         item {
