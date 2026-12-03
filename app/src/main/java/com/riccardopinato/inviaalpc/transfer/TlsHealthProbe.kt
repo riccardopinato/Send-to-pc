@@ -27,7 +27,9 @@ object TlsHealthProbe {
     }
 
     fun probe(session: TransferSession): String {
-        lastServerFailure.set(null)
+        // Preserve the error from the last PC attempt. It can differ
+        // from the outcome of an on-device loopback check.
+        val previousServerError = lastServerFailure.getAndSet(null)
 
         val expected = session.tlsFingerprintSha256
         val trustPinnedCertificate = object : X509TrustManager {
@@ -92,14 +94,15 @@ object TlsHealthProbe {
         }
 
         // This is a safe, abbreviated error summary, not a raw logcat dump.
-        val server = lastServerFailure.get()
+        val duringProbeServerError = lastServerFailure.get()
         return buildString {
             appendLine("Send to PC — diagnostica HTTPS locale")
             appendLine("Protocollo Android: TLS 1.2 / TLS 1.3")
             results.forEach { appendLine(it) }
-            append("Errore lato server: ")
-            append(server ?: "nessuno registrato")
-            appendLine()
+            append("Errore server prima del test: ")
+            appendLine(previousServerError ?: "nessuno registrato")
+            append("Errore server durante il test: ")
+            appendLine(duringProbeServerError ?: "nessuno registrato")
             append("Nota: un PASS locale non certifica la rete del PC.")
         }
     }
