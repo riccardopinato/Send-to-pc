@@ -90,7 +90,7 @@ class LocalTlsHandshakeInstrumentedTest {
                 val context = SSLContext.getInstance("TLS")
                 context.init(null, arrayOf(verifier), null)
                 (context.socketFactory.createSocket(
-                    InetAddress.getLoopbackAddress(),
+                    InetAddress.getByName("127.0.0.1"),
                     server.localPort
                 ) as SSLSocket).use { client ->
                     client.soTimeout = 8_000
