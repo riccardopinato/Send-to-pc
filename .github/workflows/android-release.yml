@@ -22,7 +22,7 @@ concurrency:
 
 env:
   EXPECTED_UPLOAD_CERT_SHA256: 248AE3BEDEC1CA6F80B2272F0ACDE5F010987864B4F5754FE2FA499353D77CE4
-  STORE_CANDIDATE: ${{ startsWith(github.ref, 'refs/heads/store-candidate/') || inputs.store_candidate }}
+  STORE_CANDIDATE: ${{ (startsWith(github.ref, 'refs/heads/store-candidate/') || inputs.store_candidate) && 'true' || 'false' }}
 
 jobs:
   release:
