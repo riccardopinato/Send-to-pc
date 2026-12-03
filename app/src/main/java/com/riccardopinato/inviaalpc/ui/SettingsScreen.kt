@@ -10,6 +10,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.riccardopinato.inviaalpc.AppLanguage
@@ -30,6 +31,8 @@ internal fun SettingsScreen(
     onThemeChange: (AppThemeMode) -> Unit,
     onPrivacyChoices: () -> Unit
 ) {
+    val uriHandler = LocalUriHandler.current
+    var showDataNotice by remember { mutableStateOf(false) }
     var languageExpanded by remember {
         mutableStateOf(false)
     }
@@ -401,6 +404,31 @@ internal fun SettingsScreen(
         }
 
         item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(tr("legal_data_title"), style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold)
+                    Text(tr("legal_data_summary"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    FilledTonalButton(onClick = { showDataNotice = true }) {
+                        Text(tr("legal_data_open"))
+                    }
+                    HorizontalDivider()
+                    Text(tr("legal_support_note"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    FilledTonalButton(onClick = {
+                        uriHandler.openUri("https://github.com/riccardopinato/Send-to-pc/issues/new")
+                    }) {
+                        Text(tr("legal_support"))
+                    }
+                }
+            }
+        }
+
+        item {
             Text(
                 tr(
                     "version",
@@ -417,5 +445,23 @@ internal fun SettingsScreen(
             )
         }
     }
+    if (showDataNotice) {
+        AlertDialog(
+            onDismissRequest = { showDataNotice = false },
+            title = { Text(tr("legal_data_title")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(tr("legal_disclosure"))
+                    Text(tr("legal_not_policy"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDataNotice = false }) {
+                    Text(tr("legal_close"))
+                }
+            }
+        )
+    }
 }
-

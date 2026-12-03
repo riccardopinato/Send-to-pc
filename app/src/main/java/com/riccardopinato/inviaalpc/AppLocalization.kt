@@ -88,6 +88,14 @@ object AppLanguageStore {
 
 object AppText {
     private val en = mapOf(
+        "legal_data_title" to "Data and support",
+        "legal_data_summary" to "Local phone-to-PC transfers; optional Google advertising has separate network activity.",
+        "legal_data_open" to "How data is used",
+        "legal_disclosure" to "The selected files, photos, links or text are transferred on the local network. The current source implements TLS, subject to physical browser and fingerprint verification. Transfer history and trusted computers are stored locally. AdMob and UMP may process device and advertising information separately.",
+        "legal_not_policy" to "Technical overview, not the final legally reviewed Privacy Policy or Google Play Data safety declaration.",
+        "legal_support" to "Ask for support on GitHub",
+        "legal_support_note" to "Issues are public and might require a GitHub account. Do not share personal or transferred files.",
+        "legal_close" to "Close",
         "app_name" to "Send to PC",
         "help" to "Help",
         "connect" to "Connect",
@@ -297,6 +305,14 @@ object AppText {
     )
 
     private val it = mapOf(
+        "legal_data_title" to "Dati e assistenza",
+        "legal_data_summary" to "Trasferimenti locali telefono-PC; la pubblicità Google può usare connessioni separate.",
+        "legal_data_open" to "Come vengono usati i dati",
+        "legal_disclosure" to "File, foto, link e testo selezionati vengono trasferiti nella rete locale. Il codice attuale implementa TLS, da verificare su browser e impronta digitale reali. Cronologia e PC fidati sono conservati localmente. AdMob e UMP possono trattare separatamente dati del dispositivo e pubblicitari.",
+        "legal_not_policy" to "Riepilogo tecnico, non informativa legale definitiva né dichiarazione Data safety per Google Play.",
+        "legal_support" to "Chiedi assistenza su GitHub",
+        "legal_support_note" to "Le segnalazioni sono pubbliche e potrebbero richiedere un account GitHub. Non condividere file o dati personali.",
+        "legal_close" to "Chiudi",
         "app_name" to "Send to PC", "help" to "Guida", "connect" to "Connetti",
         "recents" to "Recenti", "trusted_pcs" to "PC fidati", "pc" to "PC",
         "network_ready" to "Rete locale • %s", "network_unavailable" to "Wi-Fi locale non disponibile",
@@ -427,6 +443,14 @@ object AppText {
     )
 
     private val es = mapOf(
+        "legal_data_title" to "Datos y asistencia",
+        "legal_data_summary" to "Transferencias locales entre móvil y PC; los anuncios de Google pueden usar conexiones separadas.",
+        "legal_data_open" to "Cómo se usan los datos",
+        "legal_disclosure" to "Los archivos, fotos, enlaces y textos seleccionados se transfieren por la red local. El código actual implementa TLS, pendiente de verificar con navegadores y huellas reales. El historial y los equipos de confianza se guardan localmente. AdMob y UMP pueden tratar datos del dispositivo y publicidad por separado.",
+        "legal_not_policy" to "Resumen técnico, no política de privacidad legal definitiva ni declaración Data safety de Google Play.",
+        "legal_support" to "Pedir ayuda en GitHub",
+        "legal_support_note" to "Las incidencias son públicas y pueden requerir una cuenta GitHub. No compartas archivos ni datos personales.",
+        "legal_close" to "Cerrar",
         "app_name" to "Send to PC", "help" to "Ayuda", "connect" to "Conectar", "recents" to "Recientes",
         "trusted_pcs" to "PC de confianza", "network_unavailable" to "Wi-Fi local no disponible",
         "connect_devices" to "Conecta tus dispositivos", "phone_content_optional" to "Contenido del teléfono (opcional)",
@@ -594,6 +618,14 @@ object AppText {
     )
 
     private val fr = mapOf(
+        "legal_data_title" to "Données et assistance",
+        "legal_data_summary" to "Transferts locaux téléphone-PC ; les annonces Google peuvent utiliser des connexions distinctes.",
+        "legal_data_open" to "Utilisation des données",
+        "legal_disclosure" to "Les fichiers, photos, liens et textes choisis sont transférés sur le réseau local. Le code actuel prévoit TLS, à vérifier sur de vrais navigateurs et certificats. Historique et PC de confiance sont enregistrés localement. AdMob et UMP peuvent traiter séparément les données publicitaires et de l’appareil.",
+        "legal_not_policy" to "Résumé technique, ni politique de confidentialité juridiquement validée ni déclaration Data safety Google Play.",
+        "legal_support" to "Demander de l’aide sur GitHub",
+        "legal_support_note" to "Les demandes sont publiques et peuvent nécessiter un compte GitHub. Ne partagez pas de fichiers ni de données personnelles.",
+        "legal_close" to "Fermer",
         "app_name" to "Send to PC", "help" to "Aide", "connect" to "Connecter", "recents" to "Récents",
         "trusted_pcs" to "PC de confiance", "network_unavailable" to "Wi-Fi local indisponible",
         "connect_devices" to "Connectez vos appareils", "phone_content_optional" to "Contenu du téléphone (facultatif)",
@@ -763,6 +795,14 @@ object AppText {
     )
 
     private val de = mapOf(
+        "legal_data_title" to "Daten und Hilfe",
+        "legal_data_summary" to "Lokale Übertragungen zwischen Telefon und PC; Google-Werbung nutzt ggf. getrennte Verbindungen.",
+        "legal_data_open" to "So werden Daten genutzt",
+        "legal_disclosure" to "Ausgewählte Dateien, Fotos, Links und Texte werden im lokalen Netzwerk übertragen. Der aktuelle Code nutzt TLS, was auf realen Browsern mit Fingerabdruckprüfung zu testen ist. Verlauf und vertrauenswürdige PCs werden lokal gespeichert. AdMob und UMP können getrennt Geräte- und Werbedaten verarbeiten.",
+        "legal_not_policy" to "Technische Übersicht, keine rechtlich freigegebene Datenschutzerklärung oder finale Google Play Data-Safety-Angabe.",
+        "legal_support" to "Hilfe auf GitHub anfordern",
+        "legal_support_note" to "Meldungen sind öffentlich und können ein GitHub-Konto erfordern. Keine privaten Daten oder Dateien teilen.",
+        "legal_close" to "Schließen",
         "app_name" to "Send to PC", "help" to "Hilfe", "connect" to "Verbinden", "recents" to "Letzte",
         "trusted_pcs" to "Vertrauenswürdige PCs", "network_unavailable" to "Lokales WLAN nicht verfügbar",
         "connect_devices" to "Geräte verbinden", "phone_content_optional" to "Inhalte vom Smartphone (optional)",
@@ -932,6 +972,14 @@ object AppText {
     )
 
     private val pt = mapOf(
+        "legal_data_title" to "Dados e suporte",
+        "legal_data_summary" to "Transferências locais entre celular e PC; anúncios Google podem usar conexões separadas.",
+        "legal_data_open" to "Como os dados são usados",
+        "legal_disclosure" to "Arquivos, fotos, links e textos escolhidos são transferidos na rede local. O código atual implementa TLS, pendente de validação em navegadores e certificados reais. Histórico e PCs confiáveis são armazenados localmente. AdMob e UMP podem tratar separadamente dados do dispositivo e de anúncios.",
+        "legal_not_policy" to "Resumo técnico, não uma Política de Privacidade legal aprovada nem declaração Data safety final do Google Play.",
+        "legal_support" to "Pedir suporte no GitHub",
+        "legal_support_note" to "As solicitações são públicas e podem exigir conta GitHub. Não compartilhe arquivos ou dados pessoais.",
+        "legal_close" to "Fechar",
         "app_name" to "Send to PC", "help" to "Ajuda", "connect" to "Conectar", "recents" to "Recentes",
         "trusted_pcs" to "PCs confiáveis", "network_unavailable" to "Wi-Fi local indisponível",
         "connect_devices" to "Conecte os dispositivos", "phone_content_optional" to "Conteúdo do telefone (opcional)",
