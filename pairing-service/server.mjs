@@ -1,5 +1,7 @@
 import http from "node:http";
 import crypto from "node:crypto";
+import { readFile } from "node:fs/promises";
+import QRCode from "qrcode";
 
 // Deployment contract: HTTPS must terminate at a trusted reverse proxy.
 // Single-process ephemeral rendezvous: never use multiple replicas without
@@ -68,6 +70,42 @@ export function createApp() {
     }
     const pathname = new URL(req.url, "http://localhost").pathname;
     sweep();
+
+    if (req.method === "GET" && (pathname === "/connect" || pathname === "/connect.js")) {
+      const isJs = pathname === "/connect.js";
+      const file = new URL(isJs ? "./public/connect.js" : "./public/connect.html", import.meta.url);
+      const data = await readFile(file);
+      res.writeHead(200, {
+        "Content-Type": isJs ? "text/javascript; charset=utf-8" : "text/html; charset=utf-8",
+        "Content-Length": data.length,
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+      });
+      return res.end(data);
+    }
+
+    if (pathname === "/api/qr" && req.method === "POST") {
+      try {
+        const { qr } = await bodyJson(req);
+        if (typeof qr !== "string" || qr.length > 1200 || qr.length < 50) {
+          return reject(res, 400);
+        }
+        const data = await QRCode.toBuffer(qr, {
+          type: "png", width: 360, margin: 2, errorCorrectionLevel: "M"
+        });
+        res.writeHead(200, {
+          "Content-Type": "image/png",
+          "Content-Length": data.length,
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        });
+        return res.end(data);
+      } catch {
+        return reject(res, 400);
+      }
+    }
 
     if (pathname === "/health" && req.method === "GET") {
       return json(res, 200, { ok: true });
