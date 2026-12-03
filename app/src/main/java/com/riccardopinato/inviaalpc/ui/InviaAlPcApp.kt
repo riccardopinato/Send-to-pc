@@ -800,6 +800,9 @@ private fun ActiveSessionScreen(
     var pendingPcQr by remember { mutableStateOf<String?>(null) }
     var pairingInProgress by remember { mutableStateOf(false) }
     val pairingScope = rememberCoroutineScope()
+    val pcQrSuccess = tr("pc_qr_success")
+    val pcQrFailure = tr("pc_qr_failure")
+    val pcQrPrompt = tr("pc_qr_scan_prompt")
     val pcQrScanner = rememberLauncherForActivityResult(ScanContract()) { scan ->
         pendingPcQr = scan.contents?.takeIf { it.isNotBlank() }
     }
@@ -807,13 +810,9 @@ private fun ActiveSessionScreen(
     if (pendingPcQr != null) {
         AlertDialog(
             onDismissRequest = { if (!pairingInProgress) pendingPcQr = null },
-            title = { Text("Collegare questo PC?") },
+            title = { Text(tr("pc_qr_confirm_title")) },
             text = {
-                Text(
-                    "Il telefono invierà al servizio di associazione soltanto " +
-                        "l'indirizzo locale cifrato e l'impronta del certificato. " +
-                        "Nessun PIN o file verrà caricato."
-                )
+                Text(tr("pc_qr_confirm_body"))
             },
             confirmButton = {
                 TextButton(
@@ -836,21 +835,21 @@ private fun ActiveSessionScreen(
                             Toast.makeText(
                                 context,
                                 if (outcome.isSuccess) {
-                                    "Associazione inviata. Continua dal PC."
+                                    pcQrSuccess
                                 } else {
-                                    "QR non valido o associazione non riuscita."
+                                    pcQrFailure
                                 },
                                 Toast.LENGTH_LONG
                             ).show()
                         }
                     }
-                ) { Text("Conferma") }
+                ) { Text(tr("pc_qr_confirm")) }
             },
             dismissButton = {
                 TextButton(
                     enabled = !pairingInProgress,
                     onClick = { pendingPcQr = null }
-                ) { Text("Annulla") }
+                ) { Text(tr("cancel")) }
             }
         )
     }
@@ -938,14 +937,14 @@ private fun ActiveSessionScreen(
                         pcQrScanner.launch(
                             ScanOptions()
                                 .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                                .setPrompt("Inquadra il QR mostrato sul PC")
+                                .setPrompt(pcQrPrompt)
                                 .setBeepEnabled(false)
                         )
                     }
                 ) {
                     AppIcon(R.drawable.ic_qr, null, Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Scansiona QR del PC")
+                    Text(tr("pc_qr_scan_title"))
                 }
             }
         }
