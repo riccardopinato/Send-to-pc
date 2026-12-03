@@ -2,6 +2,7 @@ package com.riccardopinato.inviaalpc.transfer
 
 import org.json.JSONObject
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.security.KeyFactory
@@ -29,13 +30,22 @@ object PcQrPairingClient {
         expectedOrigin: String,
         session: TransferSession
     ) {
-        require(expectedOrigin.startsWith("https://")) {
-            "The pairing service must be HTTPS"
+        val serviceOrigin = URI(expectedOrigin)
+        require(
+            serviceOrigin.scheme.equals("https", ignoreCase = true) &&
+                !serviceOrigin.host.isNullOrBlank() &&
+                serviceOrigin.rawUserInfo == null &&
+                serviceOrigin.rawQuery == null &&
+                serviceOrigin.rawFragment == null &&
+                (serviceOrigin.rawPath.isNullOrEmpty() || serviceOrigin.rawPath == "/")
+        ) {
+            "Pairing must use a pinned HTTPS origin, without path or query"
         }
+        val origin = serviceOrigin.toString().trimEnd('/')
         val payload = JSONObject(scannedPayload)
         require(payload.getInt("v") == 1) { "Unsupported QR version" }
-        val origin = payload.getString("origin").trimEnd('/')
-        require(origin == expectedOrigin.trimEnd('/')) {
+        val scannedOrigin = payload.getString("origin").trimEnd('/')
+        require(scannedOrigin == origin) {
             "QR code was not issued by the configured pairing service"
         }
         val id = payload.getString("id")
@@ -83,9 +93,12 @@ object PcQrPairingClient {
         }.toString()
 
         // The only permitted destination is an exact, pinned HTTPS origin.
-        val url = URL("${expectedOrigin.trimEnd('/')}/api/pair/$id/complete")
+        val url = URL("$origin/api/pair/$id/complete")
         val connection = url.openConnection() as HttpURLConnection
         try {
+            // A redirect could move even the encrypted envelope to an
+            // attacker-controlled origin. This pairing API never redirects.
+            connection.instanceFollowRedirects = false
             connection.requestMethod = "POST"
             connection.connectTimeout = 8_000
             connection.readTimeout = 8_000
