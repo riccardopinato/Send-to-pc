@@ -134,12 +134,19 @@ class LocalTransferServer(
                 scope.launch {
                     try {
                         handleClient(client)
+                    } catch (error: Exception) {
+                        if (running.get()) {
+                            TlsHealthProbe.recordServerFailure(error)
+                            Log.e(TAG, "Uncaught TLS client handling failure", error)
+                        }
                     } finally {
                         clientSlots.release()
                     }
                 }
-            } catch (_: Exception) {
+            } catch (error: Exception) {
                 if (!running.get()) return
+                TlsHealthProbe.recordServerFailure(error)
+                Log.e(TAG, "TLS accept loop failed", error)
             }
         }
     }
