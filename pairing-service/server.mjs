@@ -1,0 +1,149 @@
+import http from "node:http";
+import crypto from "node:crypto";
+
+// Deployment contract: HTTPS must terminate at a trusted reverse proxy.
+// Single-process ephemeral rendezvous: never use multiple replicas without
+// replacing this map with an atomic/TTL-capable shared store.
+const MAX_ACTIVE = 1_000;
+const TTL_MS = 120_000;
+const MAX_BODY_BYTES = 16_384;
+const sessions = new Map();
+
+function json(res, code, payload) {
+  const data = JSON.stringify(payload);
+  res.writeHead(code, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(data),
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": "default-src 'none'",
+  });
+  res.end(data);
+}
+
+function reject(res, code) {
+  json(res, code, { error: code === 404 ? "not_found" : "request_rejected" });
+}
+
+function sweep() {
+  const now = Date.now();
+  for (const [id, entry] of sessions) {
+    if (entry.expiresAt <= now || entry.consumed) sessions.delete(id);
+  }
+}
+
+async function bodyJson(req) {
+  let total = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > MAX_BODY_BYTES) throw new Error("body_too_large");
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+function validB64Url(value, min, max) {
+  return typeof value === "string" &&
+    value.length >= min && value.length <= max &&
+    /^[A-Za-z0-9_-]+$/.test(value);
+}
+
+function bearerValid(provided, expected) {
+  if (!validB64Url(provided, 40, 80)) return false;
+  const left = Buffer.from(provided);
+  const right = Buffer.from(expected);
+  return left.length === right.length && crypto.timingSafeEqual(left, right);
+}
+
+export function createApp() {
+  return http.createServer(async (req, res) => {
+    // All endpoints are accessed from the same origin. No permissive CORS.
+    // Enforce TLS using the reverse proxy's properly configured forwarded proto;
+    // never expose the upstream Node port directly to the Internet.
+    if (process.env.NODE_ENV === "production" &&
+        req.headers["x-forwarded-proto"] !== "https") {
+      return reject(res, 403);
+    }
+    const pathname = new URL(req.url, "http://localhost").pathname;
+    sweep();
+
+    if (pathname === "/health" && req.method === "GET") {
+      return json(res, 200, { ok: true });
+    }
+
+    if (pathname === "/api/pair" && req.method === "POST") {
+      if (sessions.size >= MAX_ACTIVE) return reject(res, 503);
+      try {
+        const { publicKey } = await bodyJson(req);
+        if (!validB64Url(publicKey, 80, 200)) return reject(res, 400);
+        // Reject malformed SPKI without accepting arbitrary key material.
+        const decoded = Buffer.from(publicKey, "base64url");
+        const key = crypto.createPublicKey({ key: decoded, format: "der", type: "spki" });
+        if (key.asymmetricKeyType !== "ec" ||
+            key.asymmetricKeyDetails?.namedCurve !== "prime256v1") {
+          return reject(res, 400);
+        }
+        const id = crypto.randomBytes(24).toString("base64url");
+        const browserSecret = crypto.randomBytes(32).toString("base64url");
+        const expiresAt = Date.now() + TTL_MS;
+        sessions.set(id, { publicKey, browserSecret, expiresAt, envelope: null, consumed: false });
+        return json(res, 201, { id, browserSecret, expiresAt });
+      } catch {
+        return reject(res, 400);
+      }
+    }
+
+    const read = /^\/api\/pair\/([A-Za-z0-9_-]{32})$/.exec(pathname);
+    if (read && req.method === "GET") {
+      const session = sessions.get(read[1]);
+      if (!session || session.consumed) return reject(res, 404);
+      const secret = req.headers.authorization?.replace(/^Bearer /, "");
+      if (!bearerValid(secret, session.browserSecret)) return reject(res, 404);
+      if (!session.envelope) return json(res, 200, { status: "pending" });
+      // One-time consume: no further reads or writes after delivery.
+      session.consumed = true;
+      sessions.delete(read[1]);
+      return json(res, 200, { status: "paired", envelope: session.envelope });
+    }
+
+    const write = /^\/api\/pair\/([A-Za-z0-9_-]{32})\/complete$/.exec(pathname);
+    if (write && req.method === "POST") {
+      const session = sessions.get(write[1]);
+      if (!session || session.consumed || session.envelope) return reject(res, 404);
+      try {
+        const payload = await bodyJson(req);
+        if (!validB64Url(payload.ephemeralPublicKey, 80, 200) ||
+            !validB64Url(payload.iv, 16, 24) ||
+            !validB64Url(payload.ciphertext, 24, 8192)) return reject(res, 400);
+        const key = crypto.createPublicKey({
+          key: Buffer.from(payload.ephemeralPublicKey, "base64url"),
+          format: "der", type: "spki",
+        });
+        if (key.asymmetricKeyType !== "ec" ||
+            key.asymmetricKeyDetails?.namedCurve !== "prime256v1") {
+          return reject(res, 400);
+        }
+        if (Buffer.from(payload.iv, "base64url").length !== 12) return reject(res, 400);
+        session.envelope = {
+          ephemeralPublicKey: payload.ephemeralPublicKey,
+          iv: payload.iv,
+          ciphertext: payload.ciphertext,
+        };
+        return json(res, 202, { status: "accepted" });
+      } catch {
+        return reject(res, 400);
+      }
+    }
+
+    return reject(res, 404);
+  });
+}
+
+if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
+  const port = Number(process.env.PORT || 8080);
+  createApp().listen(port, "127.0.0.1", () => {
+    console.log(`Pairing rendezvous listening on loopback:${port}`);
+  });
+}
