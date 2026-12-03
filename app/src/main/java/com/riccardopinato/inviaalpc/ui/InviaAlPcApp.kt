@@ -28,6 +28,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,11 +62,15 @@ import com.riccardopinato.inviaalpc.transfer.TransferHistoryEntry
 import com.riccardopinato.inviaalpc.transfer.TransferOperationSummary
 import com.riccardopinato.inviaalpc.transfer.TransferProgress
 import com.riccardopinato.inviaalpc.transfer.TransferSession
+import com.riccardopinato.inviaalpc.transfer.TlsHealthProbe
 import com.riccardopinato.inviaalpc.transfer.TransferStatus
 import com.riccardopinato.inviaalpc.transfer.TrustedDevice
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private const val LOCAL_NETWORK_PERMISSION =
     "android.permission.ACCESS_LOCAL_NETWORK"
@@ -793,6 +798,9 @@ private fun ActiveSessionScreen(
     var confirmStop by remember {
         mutableStateOf(false)
     }
+    val tlsProbeScope = rememberCoroutineScope()
+    var tlsProbeRunning by remember(session.id) { mutableStateOf(false) }
+    var tlsProbeResult by remember(session.id) { mutableStateOf<String?>(null) }
 
     if (confirmStop) {
         AlertDialog(
@@ -1065,6 +1073,60 @@ private fun ActiveSessionScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(tr("copy_full_link"))
+                    }
+                }
+            }
+        }
+
+        item {
+            OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        tr("tls_diagnostic_explain"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        enabled = !tlsProbeRunning,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            tlsProbeRunning = true
+                            tlsProbeScope.launch {
+                                try {
+                                    tlsProbeResult = withContext(Dispatchers.IO) {
+                                        TlsHealthProbe.probe(session)
+                                    }
+                                } catch (error: Exception) {
+                                    tlsProbeResult =
+                                        tr("tls_diagnostic_error") + ": " +
+                                            error.javaClass.simpleName
+                                } finally {
+                                    tlsProbeRunning = false
+                                }
+                            }
+                        }
+                    ) {
+                        Text(
+                            tr(
+                                if (tlsProbeRunning) {
+                                    "tls_diagnostic_running"
+                                } else {
+                                    "tls_diagnostic_button"
+                                }
+                            )
+                        )
+                    }
+                    tlsProbeResult?.let { report ->
+                        SelectionContainer {
+                            Text(
+                                report,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
                     }
                 }
             }
