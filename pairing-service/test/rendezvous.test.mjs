@@ -86,3 +86,15 @@ test("PC page and QR image are served with strict browser policies", async () =>
   const buffer = Buffer.from(await qr.arrayBuffer());
   assert.equal(buffer.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
 });
+
+test("per-peer creation is bounded by an explicit rate limit", async () => {
+  let seenLimited = false;
+  for (let index = 0; index < 24; index++) {
+    const response = await fetch(base + "/api/pair", json({ publicKey: pair() }));
+    if (response.status === 429) {
+      seenLimited = true;
+      break;
+    }
+  }
+  assert.equal(seenLimited, true);
+});
