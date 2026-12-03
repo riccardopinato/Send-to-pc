@@ -2,6 +2,7 @@ package com.riccardopinato.inviaalpc.ui
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -33,6 +34,7 @@ internal fun SettingsScreen(
 ) {
     val uriHandler = LocalUriHandler.current
     var showDataNotice by remember { mutableStateOf(false) }
+    var showSupportFallback by remember { mutableStateOf(false) }
     var languageExpanded by remember {
         mutableStateOf(false)
     }
@@ -420,7 +422,8 @@ internal fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     FilledTonalButton(onClick = {
-                        uriHandler.openUri("https://github.com/riccardopinato/Send-to-pc/issues/new")
+                        runCatching { uriHandler.openUri("https://github.com/riccardopinato/Send-to-pc/issues/new") }
+                            .onFailure { showSupportFallback = true }
                     }) {
                         Text(tr("legal_support"))
                     }
@@ -445,6 +448,24 @@ internal fun SettingsScreen(
             )
         }
     }
+    if (showSupportFallback) {
+        AlertDialog(
+            onDismissRequest = { showSupportFallback = false },
+            title = { Text(tr("legal_browser_missing")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(tr("legal_copy_hint"))
+                    SelectionContainer { Text("https://github.com/riccardopinato/Send-to-pc/issues/new") }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSupportFallback = false }) {
+                    Text(tr("legal_close"))
+                }
+            }
+        )
+    }
+
     if (showDataNotice) {
         AlertDialog(
             onDismissRequest = { showDataNotice = false },

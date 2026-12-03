@@ -88,6 +88,8 @@ object AppLanguageStore {
 
 object AppText {
     private val en = mapOf(
+        "legal_browser_missing" to "No browser available",
+        "legal_copy_hint" to "Select and copy the support URL, then open it in a browser later.",
         "legal_data_title" to "Data and support",
         "legal_data_summary" to "Local phone-to-PC transfers; optional Google advertising has separate network activity.",
         "legal_data_open" to "How data is used",
@@ -305,6 +307,8 @@ object AppText {
     )
 
     private val it = mapOf(
+        "legal_browser_missing" to "Nessun browser disponibile",
+        "legal_copy_hint" to "Seleziona e copia il link di assistenza, poi aprilo con un browser disponibile.",
         "legal_data_title" to "Dati e assistenza",
         "legal_data_summary" to "Trasferimenti locali telefono-PC; la pubblicità Google può usare connessioni separate.",
         "legal_data_open" to "Come vengono usati i dati",
@@ -443,6 +447,8 @@ object AppText {
     )
 
     private val es = mapOf(
+        "legal_browser_missing" to "No hay un navegador disponible",
+        "legal_copy_hint" to "Selecciona y copia el enlace de ayuda; ábrelo más tarde en un navegador.",
         "legal_data_title" to "Datos y asistencia",
         "legal_data_summary" to "Transferencias locales entre móvil y PC; los anuncios de Google pueden usar conexiones separadas.",
         "legal_data_open" to "Cómo se usan los datos",
@@ -618,6 +624,8 @@ object AppText {
     )
 
     private val fr = mapOf(
+        "legal_browser_missing" to "Aucun navigateur disponible",
+        "legal_copy_hint" to "Sélectionnez et copiez le lien d'assistance, puis ouvrez-le dans un navigateur.",
         "legal_data_title" to "Données et assistance",
         "legal_data_summary" to "Transferts locaux téléphone-PC ; les annonces Google peuvent utiliser des connexions distinctes.",
         "legal_data_open" to "Utilisation des données",
@@ -795,6 +803,8 @@ object AppText {
     )
 
     private val de = mapOf(
+        "legal_browser_missing" to "Kein Browser verfügbar",
+        "legal_copy_hint" to "Wähle den Hilfelink aus und kopiere ihn, um ihn später im Browser zu öffnen.",
         "legal_data_title" to "Daten und Hilfe",
         "legal_data_summary" to "Lokale Übertragungen zwischen Telefon und PC; Google-Werbung nutzt ggf. getrennte Verbindungen.",
         "legal_data_open" to "So werden Daten genutzt",
@@ -972,6 +982,8 @@ object AppText {
     )
 
     private val pt = mapOf(
+        "legal_browser_missing" to "Nenhum navegador disponível",
+        "legal_copy_hint" to "Selecione e copie o link de suporte para abri-lo depois em um navegador.",
         "legal_data_title" to "Dados e suporte",
         "legal_data_summary" to "Transferências locais entre celular e PC; anúncios Google podem usar conexões separadas.",
         "legal_data_open" to "Como os dados são usados",
