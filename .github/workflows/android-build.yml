@@ -25,6 +25,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Checkout SHA-pinned Factory Release Kit validator
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: riccardopinato/App-Factory-Core
+          ref: b2ccbf651e27dcd27055e1bde00853df1e972a10
+          path: .factory-release-kit
+          persist-credentials: false
+
+      - name: Check release manifest structure (not Play certification)
+        run: python3 .factory-release-kit/release-kit/v1/check_manifest.py release-kit/manifest.json
+
       - name: Resolve app version
         shell: bash
         run: |
