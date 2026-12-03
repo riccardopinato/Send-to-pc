@@ -85,7 +85,7 @@ button.addEventListener("click", async () => {
     const data = JSON.stringify({ v: 1, origin: location.origin, id: session.id, pub });
     const qrRes = await fetch("/api/qr", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ qr: data })
+      body: JSON.stringify({ qr: data, browserSecret: session.browserSecret })
     });
     if (!qrRes.ok) throw new Error("Impossibile creare il QR");
     qrImage.src = URL.createObjectURL(await qrRes.blob());
