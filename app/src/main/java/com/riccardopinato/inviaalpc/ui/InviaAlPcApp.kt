@@ -794,6 +794,7 @@ private fun ActiveSessionScreen(
         tr("address_copied")
     val shareConnectionLabel =
         tr("share_connection")
+    val tlsDiagnosticErrorLabel = tr("tls_diagnostic_error")
 
     var confirmStop by remember {
         mutableStateOf(false)
@@ -1101,7 +1102,7 @@ private fun ActiveSessionScreen(
                                     }
                                 } catch (error: Exception) {
                                     tlsProbeResult =
-                                        tr("tls_diagnostic_error") + ": " +
+                                        tlsDiagnosticErrorLabel + ": " +
                                             error.javaClass.simpleName
                                 } finally {
                                     tlsProbeRunning = false
