@@ -1,6 +1,7 @@
 package com.riccardopinato.inviaalpc.transfer
 
 import android.content.Context
+import android.util.Log
 import com.riccardopinato.inviaalpc.AppLanguageStore
 import com.riccardopinato.inviaalpc.AppText
 import kotlinx.coroutines.CoroutineScope
@@ -12,6 +13,7 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.io.IOException
 import java.io.OutputStream
 import java.net.BindException
 import java.net.ServerSocket
@@ -24,6 +26,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLSocket
 
 class LocalTransferServer(
     private val context: Context,
@@ -31,6 +35,7 @@ class LocalTransferServer(
 ) {
 
     companion object {
+        private const val TAG = "SendToPcTLS"
         private const val MAX_HEADER_BYTES = 64 * 1024
         private const val BUFFER_SIZE = 256 * 1024
         private const val SOCKET_TIMEOUT_MS = 120_000
@@ -141,6 +146,18 @@ class LocalTransferServer(
 
     private fun handleClient(socket: Socket) {
         socket.use { client ->
+            // Force TLS negotiation before reading or writing HTTP. A TCP
+            // connection alone does not mean that the HTTPS server is usable.
+            val tlsSocket = client as? SSLSocket
+                ?: error("Local transfer listener accepted a non-TLS socket")
+            try {
+                tlsSocket.startHandshake()
+            } catch (error: IOException) {
+                // In particular, never attempt to write an HTTP error response
+                // over a socket whose TLS handshake has failed.
+                Log.e(TAG, "Incoming TLS handshake failed", error)
+                return
+            }
             val input = BufferedInputStream(client.getInputStream())
             val output = BufferedOutputStream(client.getOutputStream())
 
@@ -222,7 +239,10 @@ class LocalTransferServer(
                 )
 
                 output.flush()
-            } catch (_: Exception) {
+            } catch (error: SSLException) {
+                Log.e(TAG, "TLS session failed after handshake", error)
+            } catch (error: Exception) {
+                Log.w(TAG, "Local HTTP request failed", error)
                 runCatching {
                     sendJson(output, 400, """{"error":"bad_request"}""")
                     output.flush()
