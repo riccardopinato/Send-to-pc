@@ -5,6 +5,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.net.InetAddress
+import java.security.KeyStore
+import java.security.Signature
+import java.security.PrivateKey
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.concurrent.Executors
@@ -22,6 +25,28 @@ import javax.net.ssl.X509TrustManager
  */
 @RunWith(AndroidJUnit4::class)
 class LocalTlsHandshakeInstrumentedTest {
+
+    @Test
+    fun keystoreV2AllowsRawRsaTlsSignature() {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val identity = LocalTlsIdentity()
+        val key = store.getKey("send_to_pc_local_tls_v2", null) as PrivateKey
+        val certificate = store.getCertificate("send_to_pc_local_tls_v2") as X509Certificate
+        assertEquals(
+            identity.certificateFingerprintSha256,
+            LocalTlsIdentity.sha256Fingerprint(certificate)
+        )
+        val challenge = ByteArray(32) { it.toByte() }
+        val signature = Signature.getInstance("NONEwithRSA").apply {
+            initSign(key)
+            update(challenge)
+        }.sign()
+        val verified = Signature.getInstance("NONEwithRSA").apply {
+            initVerify(certificate.publicKey)
+            update(challenge)
+        }.verify(signature)
+        org.junit.Assert.assertTrue("Android Keystore raw RSA signature rejected", verified)
+    }
 
     @Test
     fun androidKeystoreCertificateCompletesTls12Handshake() {
