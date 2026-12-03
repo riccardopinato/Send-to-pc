@@ -1,0 +1,8 @@
+QA release request
+Candidate version: 1.28.2 (46)
+Application: com.riccardopinato.inviaalpc
+Candidate code head: 125b9808716eb4a436172fff25854218d46417bb
+Signed QA branch (after trigger): source code identical to candidate; only qa/ documentation markers added.
+Expected signing SHA-256: 248AE3BEDEC1CA6F80B2272F0ACDE5F010987864B4F5754FE2FA499353D77CE4
+STORE_CANDIDATE=false, test ads only
+Real Windows/Android TLS and in-place update remain NOT VERIFIED.
