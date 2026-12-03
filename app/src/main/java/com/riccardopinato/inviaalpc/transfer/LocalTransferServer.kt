@@ -150,7 +150,10 @@ class LocalTransferServer(
                 ?: error("Local transfer listener accepted a non-TLS socket")
             try {
                 sslSocket.startHandshake()
-            } catch (error: IOException) {
+            } catch (error: Exception) {
+                // A TLS provider can also surface Keystore/runtime errors.
+                // Keep those visible instead of silently closing the socket.
+                TlsHealthProbe.recordServerFailure(error)
                 Log.e(TAG, "Incoming TLS handshake failed", error)
                 return
             }
