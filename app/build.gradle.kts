@@ -41,7 +41,7 @@ android {
         targetSdk = 36
         versionCode = 36
         versionName = "1.27.3"
-        buildConfigField("String", "PC_QR_PAIRING_ORIGIN", "\\\"$pcQrPairingOrigin\\\"")
+        buildConfigField("String", "PC_QR_PAIRING_ORIGIN", "\"$pcQrPairingOrigin\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
 
