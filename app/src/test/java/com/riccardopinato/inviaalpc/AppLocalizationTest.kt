@@ -51,6 +51,22 @@ class AppLocalizationTest {
     }
 
     @Test
+    fun pcBrowserInstructionsExistForEverySupportedLanguage() {
+        AppLanguage.entries.forEach { language ->
+            val instructions = AppText.get(language, "pc_browser_steps")
+            org.junit.Assert.assertTrue(
+                "Missing PC browser steps for ${language.code}",
+                instructions.isNotBlank() && instructions != "pc_browser_steps"
+            )
+            org.junit.Assert.assertFalse(
+                "Old QR hint remains in ${language.code}",
+                AppText.get(language, "waiting_pc")
+                    .contains("QR", ignoreCase = true)
+            )
+        }
+    }
+
+    @Test
     fun unknownKeyFallsBackToKey() {
         assertEquals(
             "unknown_key",
