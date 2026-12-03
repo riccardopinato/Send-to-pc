@@ -1,3 +1,4 @@
+val pcQrPairingOrigin = providers.environmentVariable("PC_QR_PAIRING_ORIGIN").orNull.orEmpty().trimEnd('/')
 val releaseKeystorePath = providers.environmentVariable("ANDROID_KEYSTORE_PATH").orNull
 val releaseKeystorePassword = providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD").orNull
 val releaseKeyAlias = providers.environmentVariable("ANDROID_KEY_ALIAS").orNull
@@ -40,6 +41,7 @@ android {
         targetSdk = 36
         versionCode = 36
         versionName = "1.27.3"
+        buildConfigField("String", "PC_QR_PAIRING_ORIGIN", "\\\"$pcQrPairingOrigin\\\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
 
@@ -217,6 +219,7 @@ dependencies {
 
 
     implementation("com.google.zxing:core:3.5.4")
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 
     implementation("com.google.android.libraries.ads.mobile.sdk:ads-mobile-sdk:1.5.0")
     implementation("com.google.android.ump:user-messaging-platform:4.0.0")
