@@ -78,8 +78,19 @@ test("PC page and QR image are served with strict browser policies", async () =>
   assert.equal(page.status, 200);
   assert.match(page.headers.get("content-security-policy"), /connect-src 'self'/);
   assert.match(await page.text(), /Send to PC/);
+  const publicKey = pair();
+  const created = await (await fetch(
+    base + "/api/pair", json({ publicKey })
+  )).json();
+  const qrPayload = JSON.stringify({
+    v: 1, origin: "https://example.test", id: created.id, pub: publicKey
+  });
+  const denied = await fetch(base + "/api/qr", json({
+    qr: qrPayload, browserSecret: "unauthorized"
+  }));
+  assert.equal(denied.status, 404);
   const qr = await fetch(base + "/api/qr", json({
-    qr: JSON.stringify({ origin: "https://example.test", nonce: crypto.randomBytes(60).toString("hex") })
+    qr: qrPayload, browserSecret: created.browserSecret
   }));
   assert.equal(qr.status, 200);
   assert.equal(qr.headers.get("content-type"), "image/png");
