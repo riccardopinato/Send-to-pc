@@ -28,13 +28,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: riccardopinato/Send-to-pc
-          ref: e398a5ad9de5f4fe3b39b991509e885e6935b090
+          ref: a2fef9dcb0719451ef131446bb5a0be120560eb7
           path: remote-browser-src
           persist-credentials: false
 
       - name: Verify fixed browser source provenance
         shell: bash
-        run: test "$(git -C remote-browser-src rev-parse HEAD)" = "e398a5ad9de5f4fe3b39b991509e885e6935b090"
+        run: test "$(git -C remote-browser-src rev-parse HEAD)" = "a2fef9dcb0719451ef131446bb5a0be120560eb7"
 
       - name: Java 17
         uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
@@ -66,6 +66,12 @@ jobs:
           npm install --no-save --ignore-scripts --no-audit --no-fund playwright@1.65.2
           npx playwright install --with-deps chromium
 
+      - name: Install ephemeral private TURN for emulator-to-browser relay proof
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends coturn
+          sudo systemctl stop coturn 2>/dev/null || true
+
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -73,6 +79,8 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - name: Real Android emulator ↔ Chromium WebRTC file transfer
+        env:
+          CI_USE_LOCAL_TURN: "1"
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 33
@@ -96,6 +104,8 @@ jobs:
             echo "physical_phone=NOT_TESTED"
             echo "two_separate_Internet_networks=NOT_TESTED"
             echo "public_STUN_TURN=NOT_DEPLOYED"
+            echo "ci_local_turn=EPHEMERAL_PRIVATE_RELAY_ONLY"
+            echo "ci_ice_transport_policy=RELAY"
             echo "production_APK=UNCHANGED"
           } > build/android-chromium-evidence/PROVENANCE.txt
 
