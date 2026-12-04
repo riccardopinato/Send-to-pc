@@ -24,6 +24,26 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Assert exact workflow source checkout
+        shell: bash
+        env:
+          EXPECTED_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE"
+
+      - name: Checkout SHA-pinned Factory Release Kit validator
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: riccardopinato/App-Factory-Core
+          ref: b2ccbf651e27dcd27055e1bde00853df1e972a10
+          path: .factory-release-kit
+          persist-credentials: false
+
+      - name: Check release manifest structure (not Play certification)
+        run: python3 .factory-release-kit/release-kit/v1/check_manifest.py release-kit/manifest.json
 
       - name: Resolve app version
         shell: bash
@@ -69,6 +89,47 @@ jobs:
           ls -lh app/build/outputs/apk/slim/app-slim.apk
           du -h app/build/outputs/apk/slim/app-slim.apk
           sha256sum app/build/outputs/apk/slim/app-slim.apk
+
+      # Variant-specific permission origin evidence; no release or policy claims.
+      - name: Capture Phase 3 slim merged-manifest provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/send-pc-phase3-slim"
+          mkdir -p "$OUT"
+          APK="app/build/outputs/apk/slim/app-slim.apk"
+          test -s "$APK"
+          cp "$APK" "$OUT/SendToPC-slim-INTERNAL.apk"
+          sha256sum "$OUT"/*.apk > "$OUT/SHA256SUMS.txt"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump permissions "$APK" > "$OUT/APK_PERMISSIONS.txt"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK" > "$OUT/APK_SIGNER_INTERNAL.txt"
+          REPORT="app/build/outputs/logs/manifest-merger-slim-report.txt"
+          if [ -f "$REPORT" ]; then
+            cp "$REPORT" "$OUT/MANIFEST_MERGER_SLIM.txt"
+            MERGER_STATUS="CAPTURED"
+          else
+            echo "NOT_VERIFIED: slim variant report missing" > "$OUT/MANIFEST_MERGER_MISSING.txt"
+            MERGER_STATUS="NOT_VERIFIED"
+          fi
+          ./gradlew :app:dependencies --configuration slimRuntimeClasspath --no-daemon > "$OUT/GRADLE_SLIM_RUNTIME.txt"
+          {
+            echo "source_sha=$(git rev-parse HEAD)"
+            echo "workflow_sha=$GITHUB_SHA"
+            echo "run_id=$GITHUB_RUN_ID"
+            echo "run_attempt=$GITHUB_RUN_ATTEMPT"
+            echo "variant=slim-INTERNAL-not-production"
+            echo "merger_report=$MERGER_STATUS"
+            echo "read_basic_phone_state_attribution=NOT_VERIFIED_UNTIL_MANIFEST_REPORT_REVIEW"
+            echo "data_safety=NOT_VERIFIED"
+          } > "$OUT/PROVENANCE.txt"
+
+      - name: Upload Phase 3 slim QA provenance (not a release)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: SendToPC-phase3-slim-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/send-pc-phase3-slim/
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Upload internal APK
         if: github.event_name != 'pull_request'

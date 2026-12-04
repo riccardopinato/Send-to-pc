@@ -1,6 +1,6 @@
 # Data Safety draft — Invia al PC
 
-Versione di lavoro: v1.19.0
+Base documentale: v1.19.0 — riconciliazione sorgente 1.27.3 (NON certificazione artifact)
 Stato: DRAFT — da verificare nuovamente al momento della pubblicazione su Google Play.
 
 ## Confine del prodotto
@@ -23,7 +23,7 @@ Secondo la documentazione Data Safety corrente di Google per il Mobile Ads SDK, 
 - informazioni diagnostiche;
 - identificatori del dispositivo/account.
 
-Le finalità indicate dalla documentazione Google includono advertising, analytics e prevenzione delle frodi. Google dichiara che i dati raccolti dal GMA Next-Gen SDK sono cifrati in transito tramite TLS. Google dichiara che i dati raccolti dal GMA Next-Gen SDK sono cifrati in transito tramite TLS.
+Le finalità indicate dalla documentazione Google includono advertising, analytics e prevenzione delle frodi. Google dichiara che i dati raccolti dal GMA Next-Gen SDK sono cifrati in transito tramite TLS.
 
 Questa pagina NON sostituisce il questionario Data Safety della Play Console. Prima della submission finale bisogna verificare:
 - versione effettiva degli SDK;
@@ -70,19 +70,11 @@ La dichiarazione Data Safety finale deve essere basata sull'esatto artifact e su
 Riferimento:
 https://support.google.com/googleplay/android-developer/answer/18258653
 
-## Sicurezza del trasporto core
+## Nota storica — trasporto HTTP pre-v1.20
 
-Il trasferimento telefono ↔ browser usa attualmente HTTP sulla LAN.
+Le versioni precedenti alla v1.20 utilizzavano trasporto HTTP sulla LAN. La descrizione non è applicabile al comportamento previsto dalla sorgente attuale, che implementa TLS 1.2/1.3. La modifica di questo documento elimina solo una contraddizione storica, **non** dimostra che l'APK/AAB finale sia privo di percorsi HTTP o che la cifratura funzioni su ogni dispositivo/browser.
 
-Conseguenze:
-- il payload applicativo non è cifrato in transito;
-- non è corretto dichiarare che tutti i dati dell'app sono cifrati in transito;
-- la sola raccomandazione di usare una rete fidata non chiude automaticamente il requisito Store.
-
-Stato: **BLOCKED FOR STORE REVIEW** finché il rischio non viene risolto tecnicamente o chiuso con evidence/policy interpretation adeguata.
-
-Riferimento:
-https://support.google.com/googleplay/android-developer/answer/18258653
+**Gate ancora aperto:** verifica del protocollo, fingerprint/certificato e traffico LAN sull'esatto artifact produttivo e su device/browser reali. Fino a tale verifica, Data Safety e release Store restano NOT VERIFIED / NO-GO.
 
 ## Gate finale
 

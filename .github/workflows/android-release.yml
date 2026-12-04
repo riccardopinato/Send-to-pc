@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - "store-candidate/**"
+      - "qa-signed/**"
   workflow_dispatch:
     inputs:
       store_candidate:
@@ -21,7 +22,7 @@ concurrency:
 
 env:
   EXPECTED_UPLOAD_CERT_SHA256: 248AE3BEDEC1CA6F80B2272F0ACDE5F010987864B4F5754FE2FA499353D77CE4
-  STORE_CANDIDATE: ${{ github.event_name == 'push' || inputs.store_candidate }}
+  STORE_CANDIDATE: ${{ (startsWith(github.ref, 'refs/heads/store-candidate/') || inputs.store_candidate) && 'true' || 'false' }}
 
 jobs:
   release:
@@ -126,6 +127,13 @@ jobs:
             exit 1
           fi
 
+      - name: Assert signed QA source is not a Store candidate
+        if: ${{ startsWith(github.ref, 'refs/heads/qa-signed/') }}
+        shell: bash
+        run: |
+          test "$STORE_CANDIDATE" = "false"
+          echo "QA artifact: production signing identity with Google test ads, NOT STORE READY"
+
       - name: Restore release keystore
         shell: bash
         env:
@@ -147,18 +155,18 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          ADMOB_APP_ID: ${{ secrets.ADMOB_APP_ID }}
-          ADMOB_BANNER_ID: ${{ secrets.ADMOB_BANNER_ID }}
-          ADMOB_INTERSTITIAL_ID: ${{ secrets.ADMOB_INTERSTITIAL_ID }}
+          ADMOB_APP_ID: ${{ env.STORE_CANDIDATE == 'true' && secrets.ADMOB_APP_ID || '' }}
+          ADMOB_BANNER_ID: ${{ env.STORE_CANDIDATE == 'true' && secrets.ADMOB_BANNER_ID || '' }}
+          ADMOB_INTERSTITIAL_ID: ${{ env.STORE_CANDIDATE == 'true' && secrets.ADMOB_INTERSTITIAL_ID || '' }}
         run: |
           ./gradlew assembleRelease bundleRelease --stacktrace
 
       - name: Verify release signing and collect identity
         shell: bash
         env:
-          ADMOB_APP_ID: ${{ secrets.ADMOB_APP_ID }}
-          ADMOB_BANNER_ID: ${{ secrets.ADMOB_BANNER_ID }}
-          ADMOB_INTERSTITIAL_ID: ${{ secrets.ADMOB_INTERSTITIAL_ID }}
+          ADMOB_APP_ID: ${{ env.STORE_CANDIDATE == 'true' && secrets.ADMOB_APP_ID || '' }}
+          ADMOB_BANNER_ID: ${{ env.STORE_CANDIDATE == 'true' && secrets.ADMOB_BANNER_ID || '' }}
+          ADMOB_INTERSTITIAL_ID: ${{ env.STORE_CANDIDATE == 'true' && secrets.ADMOB_INTERSTITIAL_ID || '' }}
         run: |
           set -euo pipefail
           APK=app/build/outputs/apk/release/app-release.apk
