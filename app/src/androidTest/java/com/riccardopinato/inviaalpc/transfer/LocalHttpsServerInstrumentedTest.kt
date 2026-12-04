@@ -100,7 +100,71 @@ class LocalHttpsServerInstrumentedTest {
                 port, server.certificateFingerprintSha256,
                 "GET", "/", host = "attacker.example"
             )
-            assertTrue(response.startsWith("HTTP/1.1 421 "))
+            assertTrue("Expected 421, got: ${response.take(120)}",
+                response.startsWith("HTTP/1.1 421 "))
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun returnsServiceUnavailableWhenThereIsNoActiveSession() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        TransferRuntime.initialize(context)
+        val server = LocalTransferServer(context, TransferSessionManager(context))
+        val port = server.start("127.0.0.1")
+        try {
+            val response = request(port, server.certificateFingerprintSha256, "GET", "/")
+            assertTrue("Expected 503, got: ${response.take(120)}",
+                response.startsWith("HTTP/1.1 503 "))
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun rejectsCrossSiteQuickConnectPostBeforeAuthentication() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        TransferRuntime.initialize(context)
+        val manager = TransferSessionManager(context)
+        val server = LocalTransferServer(context, manager)
+        val port = server.start("127.0.0.1")
+        try {
+            val session = manager.create(
+                localIp = "127.0.0.1", port = port,
+                tlsFingerprintSha256 = server.certificateFingerprintSha256,
+                sharedItems = emptyList(), sharedText = null, sharedLink = null
+            )
+            val response = request(
+                port, session.tlsFingerprintSha256,
+                "POST", "/quick-auth",
+                body = "code=${session.quickCode}",
+                fetchSite = "cross-site"
+            )
+            assertTrue("Expected 403, got: ${response.take(120)}",
+                response.startsWith("HTTP/1.1 403 "))
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun returnsGoneForExpiredSession() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        TransferRuntime.initialize(context)
+        val manager = TransferSessionManager(context)
+        val server = LocalTransferServer(context, manager)
+        val port = server.start("127.0.0.1")
+        try {
+            manager.create(
+                localIp = "127.0.0.1", port = port,
+                tlsFingerprintSha256 = server.certificateFingerprintSha256,
+                sharedItems = emptyList(), sharedText = null, sharedLink = null,
+                lifetimeMillis = -1000L
+            )
+            val response = request(port, server.certificateFingerprintSha256, "GET", "/")
+            assertTrue("Expected 410, got: ${response.take(120)}",
+                response.startsWith("HTTP/1.1 410 "))
         } finally {
             server.stop()
         }
@@ -113,7 +177,8 @@ class LocalHttpsServerInstrumentedTest {
         path: String,
         body: String? = null,
         cookie: String? = null,
-        host: String? = null
+        host: String? = null,
+        fetchSite: String? = null
     ): String {
         val trust = object : X509TrustManager {
             override fun getAcceptedIssuers(): Array<X509Certificate> =
@@ -149,6 +214,7 @@ class LocalHttpsServerInstrumentedTest {
                 append("Host: ${host ?: "127.0.0.1:$port"}\r\n")
                 append("Connection: close\r\n")
                 if (cookie != null) append("Cookie: $cookie\r\n")
+                if (fetchSite != null) append("Sec-Fetch-Site: $fetchSite\r\n")
                 if (body != null) {
                     append("Content-Type: application/x-www-form-urlencoded\r\n")
                     append("Content-Length: ${payload.size}\r\n")
