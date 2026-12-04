@@ -1,0 +1,112 @@
+// Proof harness for a local Android emulator ↔ real Chromium browser.
+// Requires the separate debug-only Android PR, an emulator with adb, and
+// adb reverse to this deliberately loopback-only signaling server.
+// No user phone/PC, hosted signaling, STUN/TURN or public Internet.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { chromium } from "playwright";
+import { createApp } from "../server.mjs";
+
+const PORT = 18734;
+const origin = "http://127.0.0.1:" + PORT;
+const server = createApp({ remoteStaging: true });
+await new Promise(resolve => server.listen(PORT, "127.0.0.1", resolve));
+const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+
+async function run(command, args, timeoutMs = 100000) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+    let text = "";
+    const append = chunk => { text += String(chunk).slice(0, 100000); };
+    child.stdout.on("data", append);
+    child.stderr.on("data", append);
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error(command + " timed out"));
+    }, timeoutMs);
+    child.on("error", err => { clearTimeout(timer); reject(err); });
+    child.on("exit", code => {
+      clearTimeout(timer);
+      if (code !== 0) return reject(new Error(command + " failed: " + text.slice(-4000)));
+      resolve(text);
+    });
+  });
+}
+
+try {
+  const page = await browser.newPage();
+  const jsErrors = [];
+  page.on("pageerror", err => jsErrors.push(err.message));
+  assert.equal((await page.goto(origin + "/remote-staging")).status(), 200);
+  const session = await page.evaluate(async () => {
+    const response = await fetch("/api/remote", { method: "POST" });
+    if (!response.ok) throw new Error("Cannot create remote staging session");
+    const session = await response.json();
+    const { connectRemotePeer } = await import("/remote-browser-peer.mjs");
+    window.interop = { incoming: null, reverseAck: null, errors: [] };
+    const peer = await connectRemotePeer({
+      role: "browser", session,
+      onFile: async file => {
+        const bytes = new Uint8Array(await file.blob.arrayBuffer());
+        const expected = new Uint8Array(98343).map((_, i) => (i * 43 + 17) & 255);
+        if (file.name !== "android-to-chromium.bin" ||
+            bytes.length !== expected.length ||
+            bytes.some((b, i) => b !== expected[i])) {
+          throw new Error("Invalid Android binary payload");
+        }
+        window.interop.incoming = { size: file.blob.size, sha256: file.sha256 };
+        // Return from onFile so the Android sender gets its ACK first.
+        setTimeout(async () => {
+          try {
+            const reverse = new Uint8Array(32791).map((_, i) => (i * 19 + 3) & 255);
+            const outgoing = new File([reverse], "chromium-to-android.bin", {
+              type: "application/octet-stream"
+            });
+            window.interop.reverseAck = await peer.sendFile(outgoing);
+          } catch (error) {
+            window.interop.errors.push(error.message);
+          }
+        }, 200);
+      },
+      onError: err => window.interop.errors.push(err.message)
+    });
+    window.interop.peer = peer;
+    return session;
+  });
+
+  // Forward Android loopback HTTP signaling through the emulator to this
+  // locally bound Node process. SDP/ICE never leaves this GitHub runner.
+  await run("adb", ["reverse", "tcp:" + PORT, "tcp:" + PORT]);
+  const instrumented = await run("adb", [
+    "shell", "am", "instrument", "-w",
+    "-e", "class", "com.riccardopinato.inviaalpc.transfer.AndroidChromiumInteropInstrumentedTest",
+    "-e", "remoteOrigin", origin,
+    "-e", "remoteId", session.id,
+    "-e", "remotePhoneToken", session.phoneToken,
+    "com.riccardopinato.inviaalpc.test/androidx.test.runner.AndroidJUnitRunner"
+  ], 120000);
+
+  // The token is an ephemeral capability; never log the invocation args.
+  assert.match(instrumented, /INSTRUMENTATION_CODE: -1/);
+  assert.doesNotMatch(instrumented, /INSTRUMENTATION_STATUS_CODE: -2|FAILURES|AssertionFailedError/);
+
+  await page.waitForFunction(() =>
+    window.interop?.incoming?.size === 98343 &&
+    window.interop?.reverseAck?.size === 32791, null, { timeout: 10000 });
+  const result = await page.evaluate(() => ({
+    incoming: window.interop.incoming,
+    ack: window.interop.reverseAck,
+    errors: window.interop.errors
+  }));
+  assert.match(result.incoming.sha256, /^[a-f0-9]{64}$/);
+  assert.match(result.ack.sha256, /^[a-f0-9]{64}$/);
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(jsErrors, []);
+  console.log("PASS: Real Android emulator ↔ Chromium RTCDataChannel; 98,343 + 32,791 bytes, SHA256 and ACK.");
+  await page.evaluate(() => window.interop.peer.close());
+  await page.close();
+} finally {
+  await run("adb", ["reverse", "--remove", "tcp:" + PORT], 10000).catch(() => {});
+  await browser.close();
+  await new Promise(resolve => server.close(resolve));
+}
