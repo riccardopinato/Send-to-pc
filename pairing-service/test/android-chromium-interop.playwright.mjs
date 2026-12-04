@@ -120,7 +120,7 @@ try {
   // The token is an ephemeral capability; never log the invocation args.
   // `adb shell am instrument -w` reports a JUnit summary (unlike the
   // raw instrumentation protocol). The exact suite and single test must pass.
-  assert.match(instrumented, /(?:^|\\n)OK \\(1 test\\)(?:\\n|$)/);
+  assert.match(instrumented, /(?:^|\n)OK \(1 test\)(?:\n|$)/);
   assert.doesNotMatch(instrumented, /FAILURES|AssertionFailedError|INSTRUMENTATION_FAILED|Process crashed/);
 
   await page.waitForFunction(() =>
