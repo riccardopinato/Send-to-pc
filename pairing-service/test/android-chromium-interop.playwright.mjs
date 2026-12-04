@@ -12,6 +12,17 @@ const origin = "http://127.0.0.1:" + PORT;
 const server = createApp({ remoteStaging: true });
 await new Promise(resolve => server.listen(PORT, "127.0.0.1", resolve));
 const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+const useLocalTurn = Boolean(process.env.CI_TURN_URL_BROWSER);
+if (useLocalTurn && (!process.env.CI_TURN_URL_ANDROID ||
+    !process.env.CI_TURN_USERNAME || !process.env.CI_TURN_CREDENTIAL)) {
+  throw new Error("Missing ephemeral local CI TURN configuration");
+}
+const iceServers = useLocalTurn ? [{
+  urls: process.env.CI_TURN_URL_BROWSER,
+  username: process.env.CI_TURN_USERNAME,
+  credential: process.env.CI_TURN_CREDENTIAL
+}] : [];
+const iceTransportPolicy = useLocalTurn ? "relay" : "all";
 
 async function run(command, args, timeoutMs = 100000) {
   return new Promise((resolve, reject) => {
@@ -38,14 +49,15 @@ try {
   const jsErrors = [];
   page.on("pageerror", err => jsErrors.push(err.message));
   assert.equal((await page.goto(origin + "/remote-staging")).status(), 200);
-  const session = await page.evaluate(async () => {
+  const session = await page.evaluate(async ({ iceServers, iceTransportPolicy }) => {
     const response = await fetch("/api/remote", { method: "POST" });
     if (!response.ok) throw new Error("Cannot create remote staging session");
     const session = await response.json();
     const { connectRemotePeer } = await import("/remote-browser-peer.mjs");
-    window.interop = { incoming: null, reverseAck: null, errors: [] };
+    window.interop = { incoming: null, reverseAck: null, errors: [], states: [] };
     const peer = await connectRemotePeer({
-      role: "browser", session,
+      role: "browser", session, iceServers, iceTransportPolicy,
+      onStatus: status => window.interop.states.push(status),
       onFile: async file => {
         const bytes = new Uint8Array(await file.blob.arrayBuffer());
         const expected = new Uint8Array(98343).map((_, i) => (i * 43 + 17) & 255);
@@ -72,19 +84,38 @@ try {
     });
     window.interop.peer = peer;
     return session;
-  });
+  }, { iceServers, iceTransportPolicy });
 
   // Forward Android loopback HTTP signaling through the emulator to this
   // locally bound Node process. SDP/ICE never leaves this GitHub runner.
   await run("adb", ["reverse", "tcp:" + PORT, "tcp:" + PORT]);
-  const instrumented = await run("adb", [
+  const instrumentArgs = [
     "shell", "am", "instrument", "-w",
     "-e", "class", "com.riccardopinato.inviaalpc.transfer.AndroidChromiumInteropInstrumentedTest",
     "-e", "remoteOrigin", origin,
     "-e", "remoteId", session.id,
-    "-e", "remotePhoneToken", session.phoneToken,
-    "com.riccardopinato.inviaalpc.test/androidx.test.runner.AndroidJUnitRunner"
-  ], 120000);
+    "-e", "remotePhoneToken", session.phoneToken
+  ];
+  if (useLocalTurn) instrumentArgs.push(
+    "-e", "remoteTurnUrl", process.env.CI_TURN_URL_ANDROID,
+    "-e", "remoteTurnUsername", process.env.CI_TURN_USERNAME,
+    "-e", "remoteTurnCredential", process.env.CI_TURN_CREDENTIAL,
+    "-e", "remoteForceRelay", "true"
+  );
+  instrumentArgs.push("com.riccardopinato.inviaalpc.test/androidx.test.runner.AndroidJUnitRunner");
+  let instrumented;
+  try {
+    instrumented = await run("adb", instrumentArgs, 120000);
+  } catch (error) {
+    // Sanitize runtime diagnostic: only peer states, never SDP/ICE/IP/secrets.
+    const diagnostic = await page.evaluate(() => ({
+      states: window.interop?.states || [],
+      errors: window.interop?.errors || [],
+      browserIce: window.interop?.peer?.peer?.iceConnectionState || "unknown"
+    }));
+    throw new Error("Android/Chromium interop failed: " +
+      JSON.stringify(diagnostic) + " | " + error.message);
+  }
 
   // The token is an ephemeral capability; never log the invocation args.
   assert.match(instrumented, /INSTRUMENTATION_CODE: -1/);
