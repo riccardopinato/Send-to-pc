@@ -43,7 +43,7 @@ if [[ "${CI_USE_LOCAL_TURN:-0}" == "1" ]]; then
   export CI_TURN_URL_BROWSER="turn:${runner_ip}:3478"
   export CI_TURN_URL_ANDROID="turn:10.0.2.2:3478"
   turn_log="$(mktemp)"
-  turnserver --no-daemon --no-cli --no-tls --no-dtls --no-tcp-relay \
+  turnserver -n --no-cli --no-tls --no-dtls --no-tcp-relay \
     --fingerprint --lt-cred-mech --realm="send-to-pc-ci.invalid" \
     --user="${CI_TURN_USERNAME}:${CI_TURN_CREDENTIAL}" \
     --listening-ip=127.0.0.1 --listening-ip="$runner_ip" \
@@ -55,6 +55,8 @@ if [[ "${CI_USE_LOCAL_TURN:-0}" == "1" ]]; then
   for attempt in $(seq 1 20); do
     if ! kill -0 "$turn_pid" 2>/dev/null; then
       echo "::error::CI TURN relay failed to start"
+      sed -e "s/${CI_TURN_CREDENTIAL}/[REDACTED_SECRET]/g" \
+          -e "s/${runner_ip}/[PRIVATE_RUNNER_ADDRESS]/g" "$turn_log" | tail -n 25
       exit 1
     fi
     if ss -lunH | grep -q ':3478'; then break; fi
