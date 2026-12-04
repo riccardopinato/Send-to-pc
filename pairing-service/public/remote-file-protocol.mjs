@@ -112,10 +112,17 @@ export class RemoteFileProtocol {
       }
       await this._waitForBuffer();
       this._sendControl("end", { id });
-      return await Promise.race([
-        acknowledged,
-        new Promise((_, reject) => setTimeout(() => reject(new Error("ack_timeout")), 20000))
-      ]);
+      let timeout;
+      try {
+        return await Promise.race([
+          acknowledged,
+          new Promise((_, reject) => {
+            timeout = setTimeout(() => reject(new Error("ack_timeout")), 20000);
+          })
+        ]);
+      } finally {
+        clearTimeout(timeout);
+      }
     } finally {
       if (this.sending?.id === id) this.sending = null;
     }
@@ -173,7 +180,12 @@ export class RemoteFileProtocol {
         this._sendControl("error", { id: state.id, code: "hash_mismatch" });
         throw new Error("hash_mismatch");
       }
-      await this.onFile({ id: state.id, name: state.name, blob, sha256: digest });
+      try {
+        await this.onFile({ id: state.id, name: state.name, blob, sha256: digest });
+      } catch (error) {
+        this._sendControl("error", { id: state.id, code: "receiver_rejected" });
+        throw error;
+      }
       this._sendControl("ack", { id: state.id, size: state.size, sha256: digest });
       return;
     }
