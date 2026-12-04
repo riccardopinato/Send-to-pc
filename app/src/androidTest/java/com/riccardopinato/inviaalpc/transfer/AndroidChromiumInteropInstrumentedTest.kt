@@ -16,6 +16,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.webrtc.PeerConnection
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicReference
@@ -33,6 +34,23 @@ class AndroidChromiumInteropInstrumentedTest {
         val origin = requireNotNull(args.getString("remoteOrigin")) { "Missing remoteOrigin" }
         val id = requireNotNull(args.getString("remoteId")) { "Missing remoteId" }
         val token = requireNotNull(args.getString("remotePhoneToken")) { "Missing remotePhoneToken" }
+        val turnUrl = args.getString("remoteTurnUrl")
+        val useTurn = turnUrl != null
+        // This is a debug-only CI experiment, never a production TURN configuration.
+        // 10.0.2.2 is the Android emulator's fixed host-loopback alias.
+        val iceServers = if (useTurn) {
+            require(Regex("turn:10\\.0\\.2\\.2:[0-9]{2,5}").matches(turnUrl!!)) {
+                "Not a local emulator TURN endpoint"
+            }
+            val username = requireNotNull(args.getString("remoteTurnUsername"))
+            val credential = requireNotNull(args.getString("remoteTurnCredential"))
+            listOf(
+                PeerConnection.IceServer.builder(turnUrl)
+                    .setUsername(username)
+                    .setPassword(credential)
+                    .createIceServer()
+            )
+        } else emptyList()
         val bridge = AndroidRemoteSignalBridge(origin, id, token)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val errors = ConcurrentLinkedQueue<String>()
@@ -57,7 +75,9 @@ class AndroidChromiumInteropInstrumentedTest {
             onStatus = { status ->
                 states.add(status)
                 if (status.contains("error") || status.contains("rejected")) errors.add(status)
-            }
+            },
+            iceServers = iceServers,
+            relayOnly = useTurn
         )
         try {
             var cursor = 0L
