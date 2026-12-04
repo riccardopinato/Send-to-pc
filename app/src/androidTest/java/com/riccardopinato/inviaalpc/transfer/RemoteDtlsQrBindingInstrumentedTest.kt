@@ -67,8 +67,8 @@ class RemoteDtlsQrBindingInstrumentedTest {
             .encodeToString(payload.toByteArray(Charsets.UTF_8))
         val session = RemoteDtlsQrBinding.fromEncodedQr(encoded, "http://127.0.0.1:18734", now)
         assertEquals(id, session.id)
-        assertEquals(secret, session.binding.proof("offer", sdp)
-            .let { _ -> secret })
+        assertEquals("-kiOC5poJRS3HadMKiUnfO70hn2qK64YL6MsBGg2s5I",
+            session.binding.proof("offer", sdp))
         expectRejected { RemoteDtlsQrBinding.fromEncodedQr(encoded, "http://127.0.0.1:9999", now) }
         expectRejected { RemoteDtlsQrBinding.fromEncodedQr(encoded, "http://127.0.0.1:18734", now + 120001) }
     }
