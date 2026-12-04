@@ -1,0 +1,91 @@
+name: Smart Connection foundation checks
+
+on:
+  push:
+    branches:
+      - "feat/smart-connection-engine-v1"
+  pull_request:
+    branches:
+      - main
+      - "test/android-matrix-tls-quickconnect"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smart-connection-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  policy-and-app-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout the exact commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Verify source provenance
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+
+      - name: Java 17
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+
+      - name: SDK 36
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+
+      - name: Gradle
+        uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+
+      - name: Full JVM test suite (includes SmartPathPolicy)
+        run: ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Compile Android instrumentation tests
+        run: ./gradlew assembleDebugAndroidTest --stacktrace
+
+      - name: Android lint
+        run: ./gradlew lintSlim --stacktrace
+
+      - name: Build internal slim APK
+        run: ./gradlew assembleSlim --stacktrace
+
+      - name: Verify internal APK and publish source identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK=app/build/outputs/apk/slim/app-slim.apk
+          test -s "$APK"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$APK"
+          mkdir -p build/smart-connection-evidence
+          {
+            echo "source_sha=$(git rev-parse HEAD)"
+            echo "variant=slim_INTERNAL_debug_signature"
+            echo "test_scope=JVM_unit_tests+instrumented_test_compile+lint+slim_build"
+            echo "physical_phone=NOT_VERIFIED"
+            echo "remote_transfer=NOT_IMPLEMENTED"
+            echo "bluetooth_discovery=NOT_IMPLEMENTED"
+            echo "wifi_direct_transport=NOT_IMPLEMENTED"
+            echo "multipath_payload=NOT_IMPLEMENTED"
+            sha256sum "$APK"
+          } > build/smart-connection-evidence/PROVENANCE.txt
+
+      - name: Upload evidence only (not installable signed QA)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smart-connection-checks-${{ github.sha }}
+          path: build/smart-connection-evidence/
+          if-no-files-found: warn
+          retention-days: 14
