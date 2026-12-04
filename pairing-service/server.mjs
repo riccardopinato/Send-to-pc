@@ -137,6 +137,30 @@ export function createApp({ remoteStaging = false } = {}) {
       }
     }
 
+    // Serve only the explicit staging page and its native browser modules.
+    // The production route table never includes these entry points.
+    if (enableRemote && req.method === "GET") {
+      const fileName = {
+        "/remote-staging": "remote-staging.html",
+        "/remote-browser-peer.mjs": "remote-browser-peer.mjs",
+        "/remote-file-protocol.mjs": "remote-file-protocol.mjs",
+        "/remote-staging.js": "remote-staging.js"
+      }[pathname];
+      if (fileName) {
+        const data = await readFile(new URL("./public/" + fileName, import.meta.url));
+        res.writeHead(200, {
+          "Content-Type": fileName.endsWith(".html") ?
+            "text/html; charset=utf-8" : "text/javascript; charset=utf-8",
+          "Content-Length": data.length,
+          "Cache-Control": "no-store",
+          "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+          "X-Content-Type-Options": "nosniff",
+          "Referrer-Policy": "no-referrer"
+        });
+        return res.end(data);
+      }
+    }
+
     // Remote WebRTC staging is OFF by default and cannot activate in production.
     // These endpoints only exchange bounded SDP/ICE text. They are NOT file
     // relays and do not provide peer-identity attestation by themselves.

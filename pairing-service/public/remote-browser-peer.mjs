@@ -1,0 +1,158 @@
+import { RemoteFileProtocol } from "./remote-file-protocol.mjs";
+
+/**
+ * Browser WebRTC peer used only by local staging and isolated browser tests.
+ * No public STUN/TURN: ICE host candidates work on the same local host only.
+ * A production app must bind its DTLS fingerprint to authenticated QR pairing
+ * and use a controlled STUN/TURN configuration.
+ */
+export async function connectRemotePeer({
+  session, role, base = location.origin, onFile, onStatus = () => {}, onError = () => {},
+  iceServers = [], iceTransportPolicy = "all"
+}) {
+  if (!["browser", "phone"].includes(role)) throw new Error("invalid_role");
+  if (!session || !/^[A-Za-z0-9_-]{32}$/.test(session.id)) {
+    throw new Error("invalid_session");
+  }
+  const token = role === "browser" ? session.browserToken : session.phoneToken;
+  if (!/^[A-Za-z0-9_-]{43}$/.test(token || "")) {
+    throw new Error("missing_pairing_capability");
+  }
+  const endpoint = new URL("/api/remote/" + session.id, base);
+  // Explicit staging/test injection only. Defaults remain host-only;
+  // no provider, credential, or relay is packaged/configured by default.
+  if (!Array.isArray(iceServers) || iceServers.length > 4 ||
+      !["all", "relay"].includes(iceTransportPolicy)) {
+    throw new Error("invalid_staging_ice_configuration");
+  }
+  const peer = new RTCPeerConnection({ iceServers, iceTransportPolicy });
+  let closed = false;
+  let polling = false;
+  let cursor = 0;
+  let remoteDescriptionSet = false;
+  let remoteProtocol = null;
+  let localChannel = null;
+  const pendingIce = [];
+
+  async function sendSignal(kind, payload) {
+    if (closed) return;
+    const response = await fetch(endpoint + "/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+      body: JSON.stringify({ kind, payload }),
+      cache: "no-store"
+    });
+    if (!response.ok) throw new Error("signal_post_" + response.status);
+  }
+
+  function attach(channel) {
+    if (remoteProtocol) throw new Error("unexpected_additional_channel");
+    if (channel.label !== "send-to-pc-file-v1") throw new Error("invalid_datachannel_label");
+    channel.binaryType = "arraybuffer";
+    remoteProtocol = new RemoteFileProtocol(channel, { onFile, onError });
+    channel.addEventListener("open", () => onStatus("datachannel_open"));
+    channel.addEventListener("close", () => onStatus("datachannel_closed"));
+  }
+
+  peer.ondatachannel = event => {
+    try { attach(event.channel); }
+    catch (error) { onError(error); event.channel.close(); }
+  };
+  peer.onicecandidate = event => {
+    if (!event.candidate || closed) return;
+    sendSignal("ice", JSON.stringify(event.candidate.toJSON())).catch(onError);
+  };
+  peer.onconnectionstatechange = () => onStatus("peer_" + peer.connectionState);
+  peer.oniceconnectionstatechange = () => onStatus("ice_" + peer.iceConnectionState);
+
+  async function addCandidates() {
+    if (!remoteDescriptionSet) return;
+    while (pendingIce.length) await peer.addIceCandidate(pendingIce.shift());
+  }
+
+  async function processSignal(signal) {
+    if (signal.kind === "offer" && role === "phone") {
+      const offer = JSON.parse(signal.payload);
+      if (offer.type !== "offer" || typeof offer.sdp !== "string") {
+        throw new Error("invalid_remote_offer");
+      }
+      await peer.setRemoteDescription(offer);
+      remoteDescriptionSet = true;
+      await addCandidates();
+      const answer = await peer.createAnswer();
+      await peer.setLocalDescription(answer);
+      await sendSignal("answer", JSON.stringify(peer.localDescription.toJSON()));
+      return;
+    }
+    if (signal.kind === "answer" && role === "browser") {
+      const answer = JSON.parse(signal.payload);
+      if (answer.type !== "answer" || typeof answer.sdp !== "string") {
+        throw new Error("invalid_remote_answer");
+      }
+      await peer.setRemoteDescription(answer);
+      remoteDescriptionSet = true;
+      await addCandidates();
+      return;
+    }
+    if (signal.kind === "ice") {
+      const value = JSON.parse(signal.payload);
+      if (!value || typeof value.candidate !== "string") throw new Error("bad_ice_candidate");
+      pendingIce.push(value);
+      await addCandidates();
+      return;
+    }
+    if (signal.kind === "end") {
+      close();
+      return;
+    }
+    throw new Error("unexpected_signal_role");
+  }
+
+  async function pollOnce() {
+    if (closed || polling) return;
+    polling = true;
+    try {
+      const response = await fetch(endpoint + "/messages?after=" + cursor, {
+        headers: { Authorization: "Bearer " + token }, cache: "no-store"
+      });
+      if (!response.ok) throw new Error("signal_poll_" + response.status);
+      const batch = await response.json();
+      if (!Array.isArray(batch.messages)) throw new Error("invalid_signal_response");
+      for (const signal of batch.messages) await processSignal(signal);
+      cursor = batch.nextCursor;
+    } catch (error) {
+      onError(error);
+      if (String(error.message).startsWith("signal_poll_404")) close();
+    } finally { polling = false; }
+  }
+
+  const interval = setInterval(pollOnce, 300);
+
+  function close() {
+    if (closed) return;
+    closed = true;
+    clearInterval(interval);
+    remoteProtocol?.close();
+    localChannel?.close();
+    peer.close();
+  }
+
+  if (role === "browser") {
+    localChannel = peer.createDataChannel("send-to-pc-file-v1", { ordered: true });
+    attach(localChannel);
+    const offer = await peer.createOffer();
+    await peer.setLocalDescription(offer);
+    await sendSignal("offer", JSON.stringify(peer.localDescription.toJSON()));
+  }
+
+  return {
+    peer, close,
+    get protocol() { return remoteProtocol; },
+    async sendFile(file) {
+      if (!remoteProtocol || remoteProtocol.channel.readyState !== "open") {
+        throw new Error("datachannel_not_ready");
+      }
+      return remoteProtocol.sendFile(file);
+    }
+  };
+}
