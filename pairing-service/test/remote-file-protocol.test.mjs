@@ -108,3 +108,32 @@ test("detects binary tampering and denies positive receiver ACK", async () => {
   assert.ok(errors.includes("hash_mismatch"));
   sender.close(); receiver.close();
 });
+
+test("idle channel closure after ACK is not reported as a transfer failure", async () => {
+  const [a, b] = makePair();
+  const errors = [];
+  const left = new RemoteFileProtocol(a, { onError: e => errors.push(e.message) });
+  const right = new RemoteFileProtocol(b, {
+    onFile: () => {},
+    onError: e => errors.push(e.message)
+  });
+  const ack = await left.sendFile(new File([new Uint8Array(128).fill(3)], "done.bin"));
+  assert.equal(ack.size, 128);
+  a.close();
+  b.close();
+  left.close();
+  right.close();
+  assert.deepEqual(errors, []);
+});
+
+test("channel closure before ACK rejects in-flight transfer", async () => {
+  const [a] = makePair();
+  const errors = [];
+  const left = new RemoteFileProtocol(a, { onError: e => errors.push(e.message) });
+  const pending = left.sendFile(new File([new Uint8Array(192).fill(7)], "pending.bin"));
+  await new Promise(resolve => setImmediate(resolve));
+  a.close();
+  await assert.rejects(pending, /datachannel_closed/);
+  assert.deepEqual(errors, ["datachannel_closed"]);
+  left.close();
+});
