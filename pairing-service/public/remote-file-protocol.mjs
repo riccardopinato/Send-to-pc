@@ -38,7 +38,11 @@ export class RemoteFileProtocol {
     this.sending = null;
     this.disposed = false;
     this.onMessageBound = evt => { this._handleMessage(evt).catch(error => this._fail(error)); };
-    this.onCloseBound = () => this._fail(new Error("datachannel_closed"));
+    // Idle close after a verified ACK is normal session teardown.
+    // In-flight transfers must still fail closed and reject pending ACKs.
+    this.onCloseBound = () => {
+      if (this.sending || this.receiving) this._fail(new Error("datachannel_closed"));
+    };
     channel.addEventListener("message", this.onMessageBound);
     channel.addEventListener("close", this.onCloseBound);
   }
@@ -214,6 +218,6 @@ export class RemoteFileProtocol {
     this.disposed = true;
     this.channel.removeEventListener("message", this.onMessageBound);
     this.channel.removeEventListener("close", this.onCloseBound);
-    this._fail(new Error("session_closed"));
+    if (this.sending || this.receiving) this._fail(new Error("session_closed"));
   }
 }
