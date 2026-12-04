@@ -1,0 +1,86 @@
+package com.riccardopinato.inviaalpc.transfer
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Executed only by the explicit Android + headless Chromium CI harness.
+ * Needs adb reverse to a localhost-only staging Node server; it does not
+ * contact any public endpoint or the user's PC/phone.
+ */
+@RunWith(AndroidJUnit4::class)
+class AndroidChromiumInteropInstrumentedTest {
+    @Test
+    fun androidAndChromiumExchangeFileAndAck() = runBlocking {
+        val args = InstrumentationRegistry.getArguments()
+        val origin = requireNotNull(args.getString("remoteOrigin")) { "Missing remoteOrigin" }
+        val id = requireNotNull(args.getString("remoteId")) { "Missing remoteId" }
+        val token = requireNotNull(args.getString("remotePhoneToken")) { "Missing remotePhoneToken" }
+        val bridge = AndroidRemoteSignalBridge(origin, id, token)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val errors = ConcurrentLinkedQueue<String>()
+        val fromBrowser = AtomicReference<ByteArray>()
+        val peer = AndroidWebRtcStagingPeer(
+            InstrumentationRegistry.getInstrumentation().targetContext,
+            isOfferer = false,
+            onSignal = { kind, payload ->
+                scope.launch {
+                    try {
+                        bridge.post(kind, payload)
+                    } catch (error: Exception) {
+                        errors.add("send_${error.message}")
+                    }
+                }
+            },
+            onFile = { _, data, _ -> fromBrowser.set(data) },
+            onStatus = { status ->
+                if (status.contains("error") || status.contains("rejected")) errors.add(status)
+            }
+        )
+        try {
+            var cursor = 0L
+            withTimeout(60_000) {
+                while (!peer.ready) {
+                    val batch = bridge.poll(cursor)
+                    batch.messages.forEach { signal ->
+                        peer.receiveSignal(signal.kind, signal.payload)
+                    }
+                    cursor = batch.cursor
+                    delay(90)
+                }
+            }
+            val outgoing = ByteArray(98343) { i -> ((i * 43 + 17) and 255).toByte() }
+            val sentHash = peer.sendFile("android-to-chromium.bin", outgoing)
+            assertEquals(sha256(outgoing), sentHash)
+            val incoming = withTimeout(35_000) {
+                while (fromBrowser.get() == null) delay(50)
+                fromBrowser.get()!!
+            }
+            val expected = ByteArray(32791) { i -> ((i * 19 + 3) and 255).toByte() }
+            assertArrayEquals(expected, incoming)
+            assertTrue("Unexpected signaling or native errors: $errors", errors.isEmpty())
+        } finally {
+            peer.close()
+            scope.cancel()
+        }
+    }
+
+    private fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
+        .digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
+}
