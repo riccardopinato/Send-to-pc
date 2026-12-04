@@ -81,7 +81,7 @@ jobs:
           disable-animations: true
           script: |
             adb logcat -c
-            ./gradlew connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.riccardopinato.inviaalpc.transfer.LocalTlsHandshakeInstrumentedTest,com.riccardopinato.inviaalpc.transfer.LocalHttpsServerInstrumentedTest --stacktrace
+            ./gradlew connectedDebugAndroidTest --stacktrace
 
       - name: Capture JUnit and build provenance
         if: always()
