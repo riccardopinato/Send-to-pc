@@ -189,3 +189,30 @@ Dopo la feature freeze e la chiusura dei blocker Store:
 4. Evidence Bundle;
 5. Final Certification;
 6. Store Ready.
+
+## v2.0 — Smart Connection / Multi-Transport (separate feature track)
+
+User-approved product direction: preserve browser-first LAN transfer and add
+optional peer discovery and separate-network transfers without mandatory PC
+installation. This extends the historical local-only requirement but does
+NOT authorize external infrastructure activation or cloud expenditure.
+
+**Phase 1 foundation — implemented on branch, NOT RELEASED:**
+- Passive Android inventory for LAN, default Internet, VPN, Wi-Fi Direct/BLE hardware;
+- settings status card in six languages, with accurate NOT ACTIVE indicators;
+- fail-closed authenticated/encrypted route and multipath policy (pure logic);
+- unit test gate plus internal build, separate from the signed v1.28.3 QA APK.
+
+**Phase 2 nearby — NOT IMPLEMENTED:** Wi-Fi Direct adapter and optional BLE discovery,
+including Windows interoperability, runtime permissions and real-device QA.
+
+**Phase 3 remote — NOT IMPLEMENTED:** browser-compatible WebRTC, signaling/STUN/TURN
+with privacy/bandwidth authorization and deployment gates.
+
+**Phase 4 continuity/multipath — NOT IMPLEMENTED:** failover first, then
+parallel chunk transport only after authoritative-offset protocol evolution,
+SHA-256 verification, per-network cost/consent controls and real two-network QA.
+
+Details and hard boundaries: [MULTITRANSPORT_ARCHITECTURE.md](MULTITRANSPORT_ARCHITECTURE.md).
+Do not conflate an observed Wi-Fi Direct/BLE adapter with a connected PC.
+Do not declare remote transfers functional from local Internet availability.
