@@ -40,7 +40,7 @@ data class TransportAssessment(
     val transport: SmartTransport,
     val purpose: TransportPurpose,
     val readiness: TransportReadiness,
-    val canTransferNow: Boolean
+    val canStartSession: Boolean
 )
 
 /**
@@ -58,7 +58,7 @@ object SmartConnectionEngine {
                 } else {
                     TransportReadiness.ADDRESS_AVAILABLE
                 },
-                canTransferNow = !snapshot.lanIp.isNullOrBlank()
+                canStartSession = !snapshot.lanIp.isNullOrBlank()
             ),
             TransportAssessment(
                 SmartTransport.WIFI_DIRECT,
@@ -68,7 +68,7 @@ object SmartConnectionEngine {
                 } else {
                     TransportReadiness.UNAVAILABLE
                 },
-                canTransferNow = false // No authenticated peer or Windows adapter yet
+                canStartSession = false // No authenticated peer or Windows adapter yet
             ),
             TransportAssessment(
                 SmartTransport.WEBRTC_REMOTE,
@@ -78,7 +78,7 @@ object SmartConnectionEngine {
                 } else {
                     TransportReadiness.UNAVAILABLE
                 },
-                canTransferNow = false // No signaling/peer identity/TURN configured
+                canStartSession = false // No signaling/peer identity/TURN configured
             ),
             TransportAssessment(
                 SmartTransport.BLUETOOTH_LE,
@@ -88,13 +88,13 @@ object SmartConnectionEngine {
                 } else {
                     TransportReadiness.UNAVAILABLE
                 },
-                canTransferNow = false // BLE must not be used for bulk payload
+                canStartSession = false // BLE must not be used for bulk payload
             ),
             TransportAssessment(
                 SmartTransport.USB_BRIDGE,
                 TransportPurpose.PAYLOAD,
                 TransportReadiness.SETUP_REQUIRED,
-                canTransferNow = false // Optional Windows bridge not implemented
+                canStartSession = false // Optional Windows bridge not implemented
             )
         )
 }
