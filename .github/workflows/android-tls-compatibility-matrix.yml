@@ -83,6 +83,36 @@ jobs:
             adb logcat -c
             ./gradlew connectedDebugAndroidTest --stacktrace
 
+      - name: Assert both test classes actually ran
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import glob
+          import xml.etree.ElementTree as ET
+          files = glob.glob("app/build/outputs/androidTest-results/connected/**/*.xml", recursive=True)
+          suites = []
+          for file in files:
+              root = ET.parse(file).getroot()
+              suites.extend(node for node in root.iter("testsuite"))
+          required = {
+              "com.riccardopinato.inviaalpc.transfer.LocalTlsHandshakeInstrumentedTest",
+              "com.riccardopinato.inviaalpc.transfer.LocalHttpsServerInstrumentedTest",
+          }
+          found = {suite.get("name") for suite in suites}
+          print("Executed Android test suites:", sorted(found))
+          missing = required - found
+          if missing:
+              raise SystemExit("FAIL: required runtime test class not executed: " + ", ".join(sorted(missing)))
+          total = sum(int(suite.get("tests", "0")) for suite in suites)
+          failed = sum(int(suite.get("failures", "0")) for suite in suites)
+          errors = sum(int(suite.get("errors", "0")) for suite in suites)
+          skipped = sum(int(suite.get("skipped", "0")) for suite in suites)
+          print("Instrumentation results: tests=%d failures=%d errors=%d skipped=%d" %
+                (total, failed, errors, skipped))
+          if total < 6 or failed or errors or skipped:
+              raise SystemExit("FAIL: incomplete or failing Android TLS + Quick Connect coverage")
+          PY
+
       - name: Capture JUnit and build provenance
         if: always()
         shell: bash
