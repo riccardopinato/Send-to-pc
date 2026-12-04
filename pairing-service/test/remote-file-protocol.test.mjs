@@ -131,7 +131,12 @@ test("channel closure before ACK rejects in-flight transfer", async () => {
   const errors = [];
   const left = new RemoteFileProtocol(a, { onError: e => errors.push(e.message) });
   const pending = left.sendFile(new File([new Uint8Array(192).fill(7)], "pending.bin"));
-  await new Promise(resolve => setImmediate(resolve));
+  // SHA-256 is asynchronous: wait until the manifest has entered the ACK
+  // wait, otherwise the synthetic close races ahead of transfer startup.
+  for (let attempt = 0; attempt < 30 && !left.sending; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.ok(left.sending, "expected an in-flight transfer");
   a.close();
   await assert.rejects(pending, /datachannel_closed/);
   assert.deepEqual(errors, ["datachannel_closed"]);
