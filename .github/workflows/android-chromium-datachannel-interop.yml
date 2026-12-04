@@ -1,9 +1,6 @@
 name: Android emulator to real Chromium WebRTC interop
 
 on:
-  push:
-    branches:
-      - "test/android-chromium-datachannel-interop"
   pull_request:
     branches:
       - "feat/android-webrtc-datachannel-staging"
@@ -13,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-chromium-${{ github.ref }}
+  group: android-chromium-${{ github.head_ref || github.ref }}
   cancel-in-progress: true
 
 jobs:
