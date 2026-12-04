@@ -10,6 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -35,11 +36,15 @@ class AndroidChromiumInteropInstrumentedTest {
         val bridge = AndroidRemoteSignalBridge(origin, id, token)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val errors = ConcurrentLinkedQueue<String>()
+        val states = ConcurrentLinkedQueue<String>()
+        val sentSignals = ConcurrentLinkedQueue<String>()
+        val receivedSignals = ConcurrentLinkedQueue<String>()
         val fromBrowser = AtomicReference<ByteArray>()
         val peer = AndroidWebRtcStagingPeer(
             InstrumentationRegistry.getInstrumentation().targetContext,
             isOfferer = false,
             onSignal = { kind, payload ->
+                sentSignals.add(kind)
                 scope.launch {
                     try {
                         bridge.post(kind, payload)
@@ -50,21 +55,29 @@ class AndroidChromiumInteropInstrumentedTest {
             },
             onFile = { _, data, _ -> fromBrowser.set(data) },
             onStatus = { status ->
+                states.add(status)
                 if (status.contains("error") || status.contains("rejected")) errors.add(status)
             }
         )
         try {
             var cursor = 0L
-            withTimeout(60_000) {
+            val opened = withTimeoutOrNull(45_000) {
                 while (!peer.ready) {
                     val batch = bridge.poll(cursor)
                     batch.messages.forEach { signal ->
+                        receivedSignals.add(signal.kind)
                         peer.receiveSignal(signal.kind, signal.payload)
                     }
                     cursor = batch.cursor
                     delay(90)
                 }
-            }
+                true
+            } == true
+            assertTrue(
+                "ICE/DTLS not open: cursor=$cursor received=$receivedSignals " +
+                    "sent=$sentSignals states=$states errors=$errors",
+                opened
+            )
             val outgoing = ByteArray(98343) { i -> ((i * 43 + 17) and 255).toByte() }
             val sentHash = peer.sendFile("android-to-chromium.bin", outgoing)
             assertEquals(sha256(outgoing), sentHash)
