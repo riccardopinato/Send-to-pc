@@ -2,6 +2,7 @@ import http from "node:http";
 import crypto from "node:crypto";
 import { readFile } from "node:fs/promises";
 import QRCode from "qrcode";
+import { RemoteSignaling } from "./remote-signaling.mjs";
 
 // Deployment contract: HTTPS must terminate at a trusted reverse proxy.
 // Single-process ephemeral rendezvous: never use multiple replicas without
@@ -77,7 +78,10 @@ function bearerValid(provided, expected) {
   return left.length === right.length && crypto.timingSafeEqual(left, right);
 }
 
-export function createApp() {
+export function createApp({ remoteStaging = false } = {}) {
+  // Even an explicit staging flag cannot expose this endpoint in production.
+  const enableRemote = remoteStaging && process.env.NODE_ENV !== "production";
+  const remote = new RemoteSignaling();
   return http.createServer(async (req, res) => {
     // All endpoints are accessed from the same origin. No permissive CORS.
     // Enforce TLS using the reverse proxy's properly configured forwarded proto;
@@ -130,6 +134,42 @@ export function createApp() {
         return res.end(data);
       } catch {
         return reject(res, 400);
+      }
+    }
+
+    // Remote WebRTC staging is OFF by default and cannot activate in production.
+    // These endpoints only exchange bounded SDP/ICE text. They are NOT file
+    // relays and do not provide peer-identity attestation by themselves.
+    if (enableRemote && pathname === "/api/remote" && req.method === "POST") {
+      if (!allowCreate(req.socket.remoteAddress)) return reject(res, 429);
+      const outcome = remote.create();
+      return json(res, outcome.status, outcome);
+    }
+
+    if (enableRemote) {
+      const match = /^\/api\/remote\/([A-Za-z0-9_-]{32})(\/messages)?$/.exec(pathname);
+      if (match) {
+        const id = match[1];
+        const bearer = req.headers.authorization?.replace(/^Bearer /, "");
+        if (match[2] === "/messages" && req.method === "POST") {
+          try {
+            const payload = await bodyJson(req);
+            const outcome = remote.submit(id, bearer, payload);
+            return json(res, outcome.status, outcome);
+          } catch {
+            return reject(res, 400);
+          }
+        }
+        if (match[2] === "/messages" && req.method === "GET") {
+          const rawCursor = new URL(req.url, "http://localhost").searchParams.get("after");
+          const cursor = rawCursor === null ? 0 : Number(rawCursor);
+          const outcome = remote.poll(id, bearer, cursor);
+          return json(res, outcome.status, outcome);
+        }
+        if (match[2] === undefined && req.method === "DELETE") {
+          const outcome = remote.close(id, bearer);
+          return json(res, outcome.status, outcome);
+        }
       }
     }
 
