@@ -35,7 +35,8 @@ class AndroidWebRtcStagingPeer(
     private val onFile: (name: String, content: ByteArray, sha256: String) -> Unit,
     private val onStatus: (String) -> Unit = {},
     private val iceServers: List<PeerConnection.IceServer> = emptyList(),
-    private val relayOnly: Boolean = false
+    private val relayOnly: Boolean = false,
+    private val qrBinding: RemoteDtlsQrBinding? = null
 ) : AutoCloseable {
     companion object {
         const val MAX_FILE_SIZE = 16 * 1024 * 1024
@@ -75,6 +76,9 @@ class AndroidWebRtcStagingPeer(
     private val queueLock = Any()
     private val earlyIce = mutableListOf<IceCandidate>()
     @Volatile private var remoteSdpSet = false
+    @Volatile private var remoteSdpAccepted = false
+    @Volatile private var remoteDtlsVerified = false
+    @Volatile private var offerSdpSha256: String? = null
     @Volatile private var channel: DataChannel? = null
     @Volatile private var pendingAck: CompletableDeferred<String>? = null
     @Volatile private var pendingAckId: String? = null
@@ -126,7 +130,9 @@ class AndroidWebRtcStagingPeer(
         }
     }
 
-    val ready: Boolean get() = !closed.get() && channel?.state() == DataChannel.State.OPEN
+    val ready: Boolean get() = !closed.get() &&
+        (qrBinding == null || remoteDtlsVerified) &&
+        channel?.state() == DataChannel.State.OPEN
 
     private fun bindChannel(candidate: DataChannel) {
         if (candidate.label() != CHANNEL_LABEL || channel != null) {
@@ -141,6 +147,11 @@ class AndroidWebRtcStagingPeer(
             }
             override fun onMessage(buffer: DataChannel.Buffer) {
                 if (closed.get()) return
+                if (qrBinding != null && !remoteDtlsVerified) {
+                    onStatus("auth_error_before_channel_data")
+                    close()
+                    return
+                }
                 val view = buffer.data.slice()
                 val bytes = ByteArray(view.remaining())
                 view.get(bytes)
@@ -171,11 +182,25 @@ class AndroidWebRtcStagingPeer(
     private fun setLocal(description: SessionDescription) {
         peer.setLocalDescription(object : SdpObserver {
             override fun onSetSuccess() {
-                onSignal(
-                    if (description.type == SessionDescription.Type.OFFER) "offer" else "answer",
-                    JSONObject().put("type", description.type.canonicalForm())
-                        .put("sdp", description.description).toString()
-                )
+                try {
+                    val kind = if (description.type == SessionDescription.Type.OFFER) "offer" else "answer"
+                    val data = JSONObject().put("type", description.type.canonicalForm())
+                        .put("sdp", description.description)
+                    if (qrBinding != null) {
+                        val context = if (kind == "offer") null else offerSdpSha256
+                        val proof = qrBinding.proof(kind, description.description, context)
+                        if (kind == "offer") {
+                            offerSdpSha256 = MessageDigest.getInstance("SHA-256")
+                                .digest(description.description.toByteArray(Charsets.UTF_8))
+                                .joinToString("") { "%02x".format(it.toInt() and 255) }
+                        }
+                        data.put("qrProof", proof)
+                    }
+                    onSignal(kind, data.toString())
+                } catch (_: Exception) {
+                    onStatus("auth_error_local_sdp")
+                    close()
+                }
             }
             override fun onCreateSuccess(desc: SessionDescription) {}
             override fun onCreateFailure(error: String) { onStatus("local_sdp_error_$error") }
@@ -192,6 +217,22 @@ class AndroidWebRtcStagingPeer(
                 val type = if (kind == "offer") SessionDescription.Type.OFFER
                     else SessionDescription.Type.ANSWER
                 if (sdp.getString("type") != type.canonicalForm()) error("sdp_type_mismatch")
+                check(!remoteSdpAccepted) { "duplicate_remote_sdp" }
+                val remoteDescription = sdp.getString("sdp")
+                if (qrBinding != null) {
+                    try {
+                        val verified = qrBinding.verify(kind, remoteDescription,
+                            sdp.getString("qrProof"),
+                            if (kind == "answer") offerSdpSha256 else null)
+                        if (kind == "offer") offerSdpSha256 = verified.sdpSha256
+                        remoteDtlsVerified = true
+                    } catch (_: Exception) {
+                        onStatus("auth_error_remote_sdp")
+                        close()
+                        throw IllegalStateException("dtls_qr_auth_failed")
+                    }
+                }
+                remoteSdpAccepted = true
                 peer.setRemoteDescription(object : SdpObserver {
                     override fun onSetSuccess() {
                         remoteSdpSet = true
@@ -210,8 +251,12 @@ class AndroidWebRtcStagingPeer(
                     }
                     override fun onCreateSuccess(desc: SessionDescription) {}
                     override fun onCreateFailure(error: String) { onStatus("remote_sdp_error_$error") }
-                    override fun onSetFailure(error: String) { onStatus("remote_sdp_error_$error") }
-                }, SessionDescription(type, sdp.getString("sdp")))
+                    override fun onSetFailure(error: String) {
+                        remoteDtlsVerified = false
+                        onStatus("remote_sdp_error_$error")
+                        close()
+                    }
+                }, SessionDescription(type, remoteDescription))
             }
             "ice" -> {
                 val value = JSONObject(json)
