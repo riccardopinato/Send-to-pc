@@ -1,0 +1,84 @@
+name: Remote browser DataChannel staging
+
+on:
+  pull_request:
+    paths:
+      - "pairing-service/**"
+      - ".github/workflows/remote-browser-datachannel.yml"
+  push:
+    branches:
+      - "feat/remote-datachannel-browser-staging"
+    paths:
+      - "pairing-service/**"
+      - ".github/workflows/remote-browser-datachannel.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: remote-browser-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  chromium-local-e2e:
+    name: Browser to Browser RTCDataChannel / SHA-256
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout exact commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Assert source SHA
+        shell: bash
+        env:
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$SHA"
+
+      - name: Node 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Install pinned dependencies
+        working-directory: pairing-service
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund
+          npm install --no-save --ignore-scripts --no-audit --no-fund playwright@1.65.2
+          npx playwright install --with-deps chromium
+
+      - name: Test protocol and QR signaling
+        working-directory: pairing-service
+        run: npm test
+
+      - name: Test real Chromium WebRTC and verify exact binary bytes
+        working-directory: pairing-service
+        env:
+          CI: "true"
+        run: node test/browser-datachannel.playwright.mjs
+
+      - name: Record staging provenance
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p build/remote-browser-evidence
+          {
+            echo "source_sha=$(git rev-parse HEAD)"
+            echo "scope=Chromium_two_local_browser_peers+Node_unit_tests"
+            echo "Android_native_adapter=NOT_TESTED_HERE"
+            echo "physical_phone=NOT_TESTED"
+            echo "different_Internet_networks=NOT_TESTED"
+            echo "public_STUN_TURN=NOT_DEPLOYED"
+            echo "production_release=NOT_AUTHORIZED"
+          } > build/remote-browser-evidence/PROVENANCE.txt
+
+      - name: Upload source provenance
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: remote-browser-evidence-${{ github.sha }}
+          path: build/remote-browser-evidence/
+          retention-days: 14
