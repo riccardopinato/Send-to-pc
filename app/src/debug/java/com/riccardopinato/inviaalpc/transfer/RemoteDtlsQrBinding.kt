@@ -13,7 +13,7 @@ import javax.crypto.spec.SecretKeySpec
  * This is separate from bearer capabilities for the local signaling relay.
  * Production transport and physical QR scanner are deliberately NOT enabled.
  */
-internal class RemoteDtlsQrBinding(
+class RemoteDtlsQrBinding(
     private val sessionId: String,
     pairingKey: String
 ) {
