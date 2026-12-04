@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - "test/android-matrix-tls-quickconnect"
+      - "integration/qa-1284-no-device"
   pull_request:
     branches:
       - "main"
@@ -109,7 +110,7 @@ jobs:
           skipped = sum(int(suite.get("skipped", "0")) for suite in suites)
           print("Instrumentation results: tests=%d failures=%d errors=%d skipped=%d" %
                 (total, failed, errors, skipped))
-          if total < 9 or failed or errors or skipped:
+          if total < 12 or failed or errors or skipped:
               raise SystemExit("FAIL: incomplete or failing Android TLS + Quick Connect coverage")
           PY
 
