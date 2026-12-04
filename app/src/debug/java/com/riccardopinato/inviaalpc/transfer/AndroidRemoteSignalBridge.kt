@@ -83,7 +83,16 @@ class AndroidRemoteSignalBridge(
             }
             val status = connection.responseCode
             val stream = if (status >= 400) connection.errorStream else connection.inputStream
-            val bounded = stream?.use { it.readNBytes(65536 + 1) } ?: ByteArray(0)
+            val bounded = stream?.use { source ->
+                val out = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(4096)
+                while (out.size() <= 65536) {
+                    val count = source.read(buffer)
+                    if (count < 0) break
+                    out.write(buffer, 0, count)
+                }
+                out.toByteArray()
+            } ?: ByteArray(0)
             require(bounded.size <= 65536) { "Signaling response too large" }
             val json = JSONObject(String(bounded, Charsets.UTF_8))
             return JSONObject().put("status", status).put("json", json)
