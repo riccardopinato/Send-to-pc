@@ -5,6 +5,13 @@ on:
     branches:
       - "feat/android-webrtc-datachannel-staging"
       - "test/android-chromium-datachannel-interop"
+  push:
+    branches:
+      - "feat/remote-qr-dtls-binding-android"
+    paths:
+      - "app/**"
+      - ".github/workflows/android-chromium-datachannel-interop.yml"
+      - ".github/scripts/android-chromium-run.sh"
   workflow_dispatch:
 
 permissions:
