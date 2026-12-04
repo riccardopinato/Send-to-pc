@@ -63,6 +63,7 @@ export async function connectRemotePeer({
     sendSignal("ice", JSON.stringify(event.candidate.toJSON())).catch(onError);
   };
   peer.onconnectionstatechange = () => onStatus("peer_" + peer.connectionState);
+  peer.oniceconnectionstatechange = () => onStatus("ice_" + peer.iceConnectionState);
 
   async function addCandidates() {
     if (!remoteDescriptionSet) return;
