@@ -1,0 +1,287 @@
+package com.riccardopinato.inviaalpc.transfer
+
+import android.content.ContentValues
+import android.content.Context
+import android.net.Uri
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
+import java.util.UUID
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.X509TrustManager
+
+/**
+ * Real HTTPS HTTP/API and MediaStore transfer on Android emulator. All
+ * synthetic contents remain on 127.0.0.1 and are deleted after each test.
+ * Passing does not certify Windows/phone physical network or large-file Doze.
+ */
+@RunWith(AndroidJUnit4::class)
+class LocalTransferContentInstrumentedTest {
+    private val context: Context
+        get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test
+    fun phoneToBrowserDownloadIsByteExactAndSupportsRange() {
+        TransferRuntime.initialize(context)
+        val data = ByteArray(4096) { i -> ((i * 97 + 13) and 255).toByte() }
+        val uri = makeMediaStoreFile(data)
+        val manager = TransferSessionManager(context)
+        val server = LocalTransferServer(context, manager)
+        val port = server.start("127.0.0.1")
+        try {
+            val item = SharedItem(
+                id = "qa-source", uri = uri, displayName = "qA-Ünicode.bin",
+                mimeType = "application/octet-stream", sizeBytes = data.size.toLong()
+            )
+            val session = manager.create(
+                "127.0.0.1", port, server.certificateFingerprintSha256,
+                listOf(item), null, null
+            )
+            val sid = authenticate(port, session)
+            val full = request(port, session.tlsFingerprintSha256, "GET",
+                "/download/${session.token}/${item.id}", sid)
+            assertEquals(200, full.code)
+            assertArrayEquals(data, full.body)
+            val partial = request(port, session.tlsFingerprintSha256, "GET",
+                "/download/${session.token}/${item.id}", sid,
+                mapOf("Range" to "bytes=100-299"))
+            assertEquals(206, partial.code)
+            assertArrayEquals(data.copyOfRange(100, 300), partial.body)
+            assertEquals("bytes 100-299/4096", partial.headers["content-range"])
+            val invalid = request(port, session.tlsFingerprintSha256, "GET",
+                "/download/${session.token}/${item.id}", sid,
+                mapOf("Range" to "bytes=9999-10000"))
+            assertEquals(416, invalid.code)
+            assertTrue(manager.history.value.any {
+                it.direction == TransferDirection.PHONE_TO_PC &&
+                    it.fileName == item.displayName
+            })
+        } finally {
+            server.stop()
+            context.contentResolver.delete(uri, null, null)
+        }
+    }
+
+    @Test
+    fun browserToPhoneResumesAfterOffsetConflictAndChecksSha256() {
+        TransferRuntime.initialize(context)
+        val bytes = ByteArray(4096) { i -> ((i * 41 + 7) and 255).toByte() }
+        val digest = sha256(bytes)
+        val uploadId = UUID.randomUUID().toString()
+        val manager = TransferSessionManager(context)
+        val server = LocalTransferServer(context, manager)
+        val port = server.start("127.0.0.1")
+        var savedUri: Uri? = null
+        try {
+            val session = manager.create(
+                "127.0.0.1", port, server.certificateFingerprintSha256,
+                emptyList(), null, null
+            )
+            val sid = authenticate(port, session)
+            val target = "/upload/chunk/${session.token}"
+            fun upload(offset: Int, chunk: ByteArray): Response = request(
+                port, session.tlsFingerprintSha256, "POST", target,
+                sid, mapOf(
+                    "X-Upload-Id" to uploadId,
+                    "X-File-Size" to bytes.size.toString(),
+                    "X-Chunk-Offset" to offset.toString(),
+                    "X-File-Name" to URLEncoder.encode("resumed-${uploadId}.bin", "UTF-8"),
+                    "X-File-Type" to "application/octet-stream",
+                    "X-File-Sha256" to digest
+                ), chunk
+            )
+            val first = upload(0, bytes.copyOfRange(0, 1234))
+            assertEquals(200, first.code)
+            assertEquals(1234L, JSONObject(String(first.body)).getLong("received"))
+            val wrong = upload(0, bytes.copyOfRange(0, 100))
+            assertEquals(409, wrong.code)
+            assertEquals(1234L, JSONObject(String(wrong.body)).getLong("received"))
+            val status = request(port, session.tlsFingerprintSha256, "GET",
+                "/upload/status/${session.token}/$uploadId", sid)
+            assertEquals(200, status.code)
+            assertEquals(1234L, JSONObject(String(status.body)).getLong("received"))
+            val finished = upload(1234, bytes.copyOfRange(1234, bytes.size))
+            assertEquals(200, finished.code)
+            val finishedJson = JSONObject(String(finished.body))
+            assertTrue(finishedJson.getBoolean("completed"))
+            assertEquals(digest, finishedJson.getString("sha256"))
+            val entry = manager.history.value.firstOrNull {
+                it.fileName == "resumed-${uploadId}.bin" &&
+                    it.direction == TransferDirection.PC_TO_PHONE
+            }
+            assertNotNull("Completed file not written to transfer history", entry)
+            savedUri = Uri.parse(entry!!.contentUri)
+            val received = context.contentResolver.openInputStream(savedUri!!)!!
+                .use { it.readBytes() }
+            assertArrayEquals(bytes, received)
+            // A retry after final ACK must not create another history entry.
+            assertEquals(200, upload(1234, bytes.copyOfRange(1234, bytes.size)).code)
+            assertEquals(1, manager.history.value.count {
+                it.fileName == "resumed-${uploadId}.bin"
+            })
+        } finally {
+            server.stop()
+            savedUri?.let { context.contentResolver.delete(it, null, null) }
+        }
+    }
+
+    @Test
+    fun browserToPhoneRejectsBadHashAndInvalidLink() {
+        TransferRuntime.initialize(context)
+        val manager = TransferSessionManager(context)
+        val server = LocalTransferServer(context, manager)
+        val port = server.start("127.0.0.1")
+        try {
+            val session = manager.create(
+                "127.0.0.1", port, server.certificateFingerprintSha256,
+                emptyList(), null, null
+            )
+            val sid = authenticate(port, session)
+            val invalidLink = request(
+                port, session.tlsFingerprintSha256, "POST",
+                "/content/${session.token}", sid,
+                mapOf("Content-Type" to "application/x-www-form-urlencoded"),
+                "type=link&value=javascript%3Aalert%281%29".toByteArray()
+            )
+            assertEquals(400, invalidLink.code)
+
+            val file = "tamper".toByteArray()
+            val uploadId = UUID.randomUUID().toString()
+            val bad = request(
+                port, session.tlsFingerprintSha256, "POST",
+                "/upload/chunk/${session.token}", sid,
+                mapOf(
+                    "X-Upload-Id" to uploadId,
+                    "X-File-Size" to file.size.toString(),
+                    "X-Chunk-Offset" to "0",
+                    "X-File-Name" to "integrity-$uploadId.bin",
+                    "X-File-Sha256" to "0".repeat(64)
+                ), file
+            )
+            assertEquals(409, bad.code)
+            assertEquals("hash_mismatch",
+                JSONObject(String(bad.body)).getString("error"))
+            assertTrue(manager.history.value.none { it.fileName == "integrity-$uploadId.bin" })
+            val status = request(port, session.tlsFingerprintSha256, "GET",
+                "/upload/status/${session.token}/$uploadId", sid)
+            assertEquals(404, status.code)
+        } finally {
+            server.stop()
+        }
+    }
+
+    private fun makeMediaStoreFile(data: ByteArray): Uri {
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, "e2e-${UUID.randomUUID()}.bin")
+            put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Send to PC QA/")
+            put(MediaStore.Downloads.IS_PENDING, 0)
+        }
+        val uri = context.contentResolver.insert(
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
+        ) ?: error("Cannot prepare synthetic Android MediaStore fixture")
+        context.contentResolver.openOutputStream(uri, "w")!!.use { it.write(data) }
+        return uri
+    }
+
+    private fun authenticate(port: Int, session: TransferSession): String {
+        val auth = request(port, session.tlsFingerprintSha256, "POST",
+            "/quick-auth", body = "code=${session.quickCode}".toByteArray())
+        assertEquals(303, auth.code)
+        val cookie = auth.headers["set-cookie"] ?: error("sid cookie missing")
+        assertTrue(cookie.contains("; Secure; HttpOnly; SameSite=Strict"))
+        return cookie.substringBefore(';')
+    }
+
+    private fun sha256(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") {
+            "%02x".format(it.toInt() and 255)
+        }
+
+    private data class Response(
+        val code: Int,
+        val headers: Map<String, String>,
+        val body: ByteArray
+    )
+
+    private fun request(
+        port: Int,
+        fingerprint: String,
+        method: String,
+        path: String,
+        cookie: String? = null,
+        headers: Map<String, String> = emptyMap(),
+        body: ByteArray? = null
+    ): Response {
+        val pin = object : X509TrustManager {
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            override fun checkClientTrusted(
+                chain: Array<X509Certificate>, authType: String
+            ) = throw CertificateException("Client certificate is not expected")
+            override fun checkServerTrusted(
+                chain: Array<X509Certificate>, authType: String
+            ) {
+                val certificate = chain.firstOrNull()
+                    ?: throw CertificateException("Missing server certificate")
+                certificate.checkValidity()
+                if (LocalTlsIdentity.sha256Fingerprint(certificate) != fingerprint) {
+                    throw CertificateException("TLS fingerprint mismatch")
+                }
+            }
+        }
+        val tls = SSLContext.getInstance("TLS")
+        tls.init(null, arrayOf(pin), null)
+        val connection = URL("https://127.0.0.1:$port$path")
+            .openConnection() as HttpsURLConnection
+        try {
+            connection.sslSocketFactory = tls.socketFactory
+            connection.hostnameVerifier = javax.net.ssl.HostnameVerifier { host, _ ->
+                host == "127.0.0.1"
+            }
+            connection.connectTimeout = 5_000
+            connection.readTimeout = 12_000
+            connection.requestMethod = method
+            connection.instanceFollowRedirects = false
+            connection.setRequestProperty("Connection", "close")
+            cookie?.let { connection.setRequestProperty("Cookie", it) }
+            headers.forEach { (key, value) ->
+                connection.setRequestProperty(key, value)
+            }
+            if (body != null) {
+                connection.doOutput = true
+                connection.setFixedLengthStreamingMode(body.size)
+                connection.outputStream.use { it.write(body) }
+            }
+            val status = connection.responseCode
+            val stream = if (status >= HttpURLConnection.HTTP_BAD_REQUEST) {
+                connection.errorStream
+            } else {
+                connection.inputStream
+            }
+            val response = stream?.use { it.readBytes() } ?: ByteArray(0)
+            val fields = connection.headerFields
+                .filterKeys { it != null }
+                .mapKeys { it.key.lowercase() }
+                .mapValues { it.value.firstOrNull().orEmpty() }
+            return Response(status, fields, response)
+        } finally {
+            connection.disconnect()
+        }
+    }
+}
