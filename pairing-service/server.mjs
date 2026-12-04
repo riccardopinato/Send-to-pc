@@ -147,7 +147,7 @@ export function createApp({ remoteStaging = false } = {}) {
     }
 
     if (enableRemote) {
-      const match = /^\\/api\\/remote\\/([A-Za-z0-9_-]{32})(\\/messages)?$/.exec(pathname);
+      const match = /^\/api\/remote\/([A-Za-z0-9_-]{32})(\/messages)?$/.exec(pathname);
       if (match) {
         const id = match[1];
         const bearer = req.headers.authorization?.replace(/^Bearer /, "");
