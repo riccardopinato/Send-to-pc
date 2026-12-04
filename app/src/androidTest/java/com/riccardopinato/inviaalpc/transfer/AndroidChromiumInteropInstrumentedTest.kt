@@ -32,8 +32,12 @@ class AndroidChromiumInteropInstrumentedTest {
     fun androidAndChromiumExchangeFileAndAck() = runBlocking {
         val args = InstrumentationRegistry.getArguments()
         val origin = requireNotNull(args.getString("remoteOrigin")) { "Missing remoteOrigin" }
-        val id = requireNotNull(args.getString("remoteId")) { "Missing remoteId" }
-        val token = requireNotNull(args.getString("remotePhoneToken")) { "Missing remotePhoneToken" }
+        // In the CI harness this opaque payload is handed off in-process;
+        // it models the exact QR contents, NOT a physical QR scanner.
+        val encodedQr = requireNotNull(args.getString("remoteQrPayload")) { "Missing out-of-band QR" }
+        val qr = RemoteDtlsQrBinding.fromEncodedQr(encodedQr, origin)
+        val id = qr.id
+        val token = qr.phoneToken
         val turnUrl = args.getString("remoteTurnUrl")
         val useTurn = turnUrl != null
         // This is a debug-only CI experiment, never a production TURN configuration.
@@ -77,7 +81,8 @@ class AndroidChromiumInteropInstrumentedTest {
                 if (status.contains("error") || status.contains("rejected")) errors.add(status)
             },
             iceServers = iceServers,
-            relayOnly = useTurn
+            relayOnly = useTurn,
+            qrBinding = qr.binding
         )
         try {
             var cursor = 0L

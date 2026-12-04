@@ -30,6 +30,18 @@ if ! ./gradlew installDebug installDebugAndroidTest --stacktrace; then
   ./gradlew installDebug installDebugAndroidTest --stacktrace
 fi
 
+# Check exact WebCrypto / Android proof compatibility before WebRTC.
+# Test output contains no QR keys or credentials.
+qr_test_output="$(adb shell am instrument -w \
+  -e class com.riccardopinato.inviaalpc.transfer.RemoteDtlsQrBindingInstrumentedTest \
+  com.riccardopinato.inviaalpc.test/androidx.test.runner.AndroidJUnitRunner)"
+if ! grep -Fxq 'OK (3 tests)' <<< "$qr_test_output"; then
+  echo "::error::Android QR-DTLS authentication test suite failed"
+  printf '%s\n' "$qr_test_output" | tail -n 35
+  exit 1
+fi
+echo "PASS: Android QR-bound DTLS HMAC compatibility and tamper rejection (3 tests)"
+
 # The optional TURN path is temporary, local to this CI runner and
 # relay-only on both peers. No public/provider TURN service is configured.
 if [[ "${CI_USE_LOCAL_TURN:-0}" == "1" ]]; then
