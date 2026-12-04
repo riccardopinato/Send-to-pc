@@ -118,8 +118,10 @@ try {
   }
 
   // The token is an ephemeral capability; never log the invocation args.
-  assert.match(instrumented, /INSTRUMENTATION_CODE: -1/);
-  assert.doesNotMatch(instrumented, /INSTRUMENTATION_STATUS_CODE: -2|FAILURES|AssertionFailedError/);
+  // `adb shell am instrument -w` reports a JUnit summary (unlike the
+  // raw instrumentation protocol). The exact suite and single test must pass.
+  assert.match(instrumented, /(?:^|\\n)OK \\(1 test\\)(?:\\n|$)/);
+  assert.doesNotMatch(instrumented, /FAILURES|AssertionFailedError|INSTRUMENTATION_FAILED|Process crashed/);
 
   await page.waitForFunction(() =>
     window.interop?.incoming?.size === 98343 &&
