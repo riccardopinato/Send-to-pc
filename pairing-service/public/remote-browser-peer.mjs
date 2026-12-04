@@ -7,7 +7,8 @@ import { RemoteFileProtocol } from "./remote-file-protocol.mjs";
  * and use a controlled STUN/TURN configuration.
  */
 export async function connectRemotePeer({
-  session, role, base = location.origin, onFile, onStatus = () => {}, onError = () => {}
+  session, role, base = location.origin, onFile, onStatus = () => {}, onError = () => {},
+  iceServers = [], iceTransportPolicy = "all"
 }) {
   if (!["browser", "phone"].includes(role)) throw new Error("invalid_role");
   if (!session || !/^[A-Za-z0-9_-]{32}$/.test(session.id)) {
@@ -18,7 +19,13 @@ export async function connectRemotePeer({
     throw new Error("missing_pairing_capability");
   }
   const endpoint = new URL("/api/remote/" + session.id, base);
-  const peer = new RTCPeerConnection({ iceServers: [] });
+  // Explicit staging/test injection only. Defaults remain host-only;
+  // no provider, credential, or relay is packaged/configured by default.
+  if (!Array.isArray(iceServers) || iceServers.length > 4 ||
+      !["all", "relay"].includes(iceTransportPolicy)) {
+    throw new Error("invalid_staging_ice_configuration");
+  }
+  const peer = new RTCPeerConnection({ iceServers, iceTransportPolicy });
   let closed = false;
   let polling = false;
   let cursor = 0;
