@@ -33,7 +33,7 @@ fi
 # The optional TURN path is temporary, local to this CI runner and
 # relay-only on both peers. No public/provider TURN service is configured.
 if [[ "${CI_USE_LOCAL_TURN:-0}" == "1" ]]; then
-  runner_ip="$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \\([^ ]*\\).*/\\1/p' | head -n 1)"
+  runner_ip="$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([^ ]*\).*/\1/p' | head -n 1)"
   if ! python3 -c 'import ipaddress,sys; address=ipaddress.ip_address(sys.argv[1]); assert address.is_private and not address.is_loopback' "$runner_ip"; then
     echo "::error::Refusing to bind CI TURN outside a private runner address"
     exit 1
@@ -43,12 +43,12 @@ if [[ "${CI_USE_LOCAL_TURN:-0}" == "1" ]]; then
   export CI_TURN_URL_BROWSER="turn:${runner_ip}:3478"
   export CI_TURN_URL_ANDROID="turn:10.0.2.2:3478"
   turn_log="$(mktemp)"
-  turnserver --no-daemon --no-cli --no-tls --no-dtls --no-tcp-relay \\
-    --fingerprint --lt-cred-mech --realm="send-to-pc-ci.invalid" \\
-    --user="${CI_TURN_USERNAME}:${CI_TURN_CREDENTIAL}" \\
-    --listening-ip=127.0.0.1 --listening-ip="$runner_ip" \\
-    --relay-ip="$runner_ip" --listening-port=3478 \\
-    --min-port=49160 --max-port=49200 --user-quota=4 --total-quota=8 \\
+  turnserver --no-daemon --no-cli --no-tls --no-dtls --no-tcp-relay \
+    --fingerprint --lt-cred-mech --realm="send-to-pc-ci.invalid" \
+    --user="${CI_TURN_USERNAME}:${CI_TURN_CREDENTIAL}" \
+    --listening-ip=127.0.0.1 --listening-ip="$runner_ip" \
+    --relay-ip="$runner_ip" --listening-port=3478 \
+    --min-port=49160 --max-port=49200 --user-quota=4 --total-quota=8 \
     --no-multicast-peers --log-file=stdout >"$turn_log" 2>&1 &
   turn_pid="$!"
   trap 'kill "$turn_pid" 2>/dev/null || true; wait "$turn_pid" 2>/dev/null || true; rm -f "$turn_log"' EXIT
@@ -57,10 +57,10 @@ if [[ "${CI_USE_LOCAL_TURN:-0}" == "1" ]]; then
       echo "::error::CI TURN relay failed to start"
       exit 1
     fi
-    if ss -lunH | grep -Eq '(:|\\])3478[[:space:]]'; then break; fi
+    if ss -lunH | grep -q ':3478'; then break; fi
     sleep 1
   done
-  if ! ss -lunH | grep -Eq '(:|\\])3478[[:space:]]'; then
+  if ! ss -lunH | grep -q ':3478'; then
     echo "::error::CI TURN listener never became ready"
     exit 1
   fi
