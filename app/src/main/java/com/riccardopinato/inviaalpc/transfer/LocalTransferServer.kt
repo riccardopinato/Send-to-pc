@@ -251,8 +251,11 @@ class LocalTransferServer(
                 Log.w(TAG, "Local HTTP request failed", error)
                 runCatching {
                     sendJson(output, 400, """{"error":"bad_request"}""")
-                    output.flush()
                 }
+            } finally {
+                // In particular, 421/403/503/410 responses return early
+                // before route() and must still reach the browser.
+                runCatching { output.flush() }
             }
         }
     }
