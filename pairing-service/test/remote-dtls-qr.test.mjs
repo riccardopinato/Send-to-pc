@@ -82,3 +82,15 @@ test("rejects absent, conflicting, or weak SDP fingerprints before authenticatio
   assert.throws(() => parseDtlsFingerprint(offer + "a=fingerprint:sha-256 " + otherFp + "\r\n"), /conflicting/);
   assert.equal(parseDtlsFingerprint(offer + "a=fingerprint:sha-256 " + fp + "\r\n"), fp);
 });
+
+test("stable WebCrypto transcript matches Android HmacSHA256 test vector", async () => {
+  const fixtureFp = Array.from({ length: 32 }, (_, i) =>
+    i.toString(16).padStart(2, "0").toUpperCase()).join(":");
+  const fixtureSdp = "v=0\r\na=fingerprint:sha-256 " + fixtureFp +
+    "\r\na=setup:actpass\r\n";
+  const signed = await makeDtlsProof("A".repeat(43), "A".repeat(32), "offer", fixtureSdp);
+  assert.equal(signed.sdpSha256,
+    "6da262672a5af39ba3c445c0f1fa1b03821562c3e8d0e9aec53e431c0c1ec046");
+  assert.equal(signed.qrProof,
+    "-kiOC5poJRS3HadMKiUnfO70hn2qK64YL6MsBGg2s5I");
+});
