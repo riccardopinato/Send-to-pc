@@ -33,7 +33,9 @@ class AndroidWebRtcStagingPeer(
     private val isOfferer: Boolean,
     private val onSignal: (kind: String, payload: String) -> Unit,
     private val onFile: (name: String, content: ByteArray, sha256: String) -> Unit,
-    private val onStatus: (String) -> Unit = {}
+    private val onStatus: (String) -> Unit = {},
+    private val iceServers: List<PeerConnection.IceServer> = emptyList(),
+    private val relayOnly: Boolean = false
 ) : AutoCloseable {
     companion object {
         const val MAX_FILE_SIZE = 16 * 1024 * 1024
@@ -89,8 +91,10 @@ class AndroidWebRtcStagingPeer(
     init {
         initFactory(context)
         factory = PeerConnectionFactory.builder().createPeerConnectionFactory()
-        val config = PeerConnection.RTCConfiguration(emptyList())
+        val config = PeerConnection.RTCConfiguration(iceServers)
         config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+        config.iceTransportsType = if (relayOnly) PeerConnection.IceTransportsType.RELAY
+            else PeerConnection.IceTransportsType.ALL
         peer = factory.createPeerConnection(config, object : PeerConnection.Observer {
             override fun onSignalingChange(state: PeerConnection.SignalingState) {}
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
