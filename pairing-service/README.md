@@ -59,3 +59,46 @@ new scanner library must be included in the eventual Play permission review.
 - Signed update APK: NOT BUILT.
 
 This code is an **experimental guarded branch**, not a shipping feature.
+
+
+## Experimental WebRTC signaling — local-only staging (NOT A REMOTE FILE TRANSFER)
+
+The reusable QR rendezvous service now has an **explicitly gated** in-memory
+signaling protocol for later browser ↔ Android WebRTC DataChannels.
+This prototype only exchanges **SDP offers, SDP answers and ICE candidates**.
+It does NOT connect a browser to Android, carry file payloads, establish or
+attest a WebRTC peer identity, or make a private LAN address reachable across
+the Internet. The QR flow above still advertises a local HTTPS URL only.
+
+- The remote routes are disabled by default; `createApp()` cannot expose them.
+- To exercise local-only tests, the Node test suite creates
+  `createApp({ remoteStaging: true })`, bound to `127.0.0.1` on an ephemeral port.
+- The server refuses remote route activation when
+  `NODE_ENV=production`, even if a caller passes the staging flag.
+- No production deployment, external DNS, TURN provider, billing or shared
+  persistent sessions are configured in this PR.
+- The staging `POST /api/remote` returns a random ID and separate 256-bit
+  browser and phone bearer capabilities. The phone capability must later be
+  delivered through an authenticated/consent-based QR handshake — no Android
+  scanner integration exists yet.
+- `POST /api/remote/:id/messages`: send only `offer`, `answer`, `ice`,
+  or `end` with a bounded text payload (≤8192 UTF-8 bytes).
+- `GET /api/remote/:id/messages?after=N`: retrieve **only the opposite
+  party's** signals; monotonic cursors and bearer-authenticated polling.
+- `DELETE /api/remote/:id`: expire both endpoints immediately.
+- Sessions expire after 10 minutes; max 64 sessions and 64 messages/session.
+  Responses use no-store; the server does not parse/store file bytes.
+
+**Security gate before any live network exposure:**
+Node memory limits and IP-based request throttling are only a staging baseline,
+not production abuse control. Production requires a hardened proxy, per-IP and
+per-session distributed rate limits, secure logging, ephemeral TURN credentials,
+consent UI, binding of WebRTC DTLS fingerprint to QR-approved peer identity,
+separate app/Windows browser interop tests, and a privacy disclosure for
+potential ICE public/private IP addresses. A TURN relay may incur bandwidth cost.
+The existing Android client does not yet include a WebRTC DataChannel adapter.
+
+Acceptance currently possible without physical devices: `npm test` exercises
+two separate bearer principals across the HTTP service, invalid SDP,
+cross-session attempts, expiry, bounding and replay behavior. It **does not**
+simulate two different Internet networks.
