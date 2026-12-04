@@ -1,5 +1,6 @@
 import { connectRemotePeer } from "./remote-browser-peer.mjs";
 import { sha256Hex } from "./remote-file-protocol.mjs";
+import { createRemoteQrPairing, parseRemoteQrPairing } from "./remote-dtls-qr.mjs";
 
 const button = document.querySelector("#run");
 const result = document.querySelector("#result");
@@ -22,6 +23,10 @@ async function demonstration() {
   const response = await fetch("/api/remote", { method: "POST", cache: "no-store" });
   if (!response.ok) throw new Error("Cannot create isolated signaling session");
   const session = await response.json();
+  // Both test peers are on the same host; transport the QR fields in memory
+  // solely to exercise the exact proof logic. This is NOT a physical QR scan.
+  const pairing = createRemoteQrPairing(session, location.origin);
+  const scanned = parseRemoteQrPairing(pairing.qrText, session.id);
   let browser, simulatedPhone;
   try {
     let incoming = null;
@@ -32,11 +37,11 @@ async function demonstration() {
     ], "staging-proof.bin", { type: "application/octet-stream" });
     const expected = await sha256Hex(await file.arrayBuffer());
     browser = await connectRemotePeer({
-      session, role: "browser", onFile: () => { throw new Error("unexpected browser receiver"); },
+      session, role: "browser", pairingKey: pairing.pairingKey, onFile: () => { throw new Error("unexpected browser receiver"); },
       onError: err => errors.push("browser:" + err.message)
     });
     simulatedPhone = await connectRemotePeer({
-      session, role: "phone",
+      session, role: "phone", pairingKey: scanned.pairingKey,
       onFile: async received => {
         incoming = received;
       },

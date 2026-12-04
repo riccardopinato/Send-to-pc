@@ -1,4 +1,5 @@
 import { RemoteFileProtocol } from "./remote-file-protocol.mjs";
+import { makeDtlsProof, verifyDtlsProof } from "./remote-dtls-qr.mjs";
 
 /**
  * Browser WebRTC peer used only by local staging and isolated browser tests.
@@ -8,7 +9,7 @@ import { RemoteFileProtocol } from "./remote-file-protocol.mjs";
  */
 export async function connectRemotePeer({
   session, role, base = location.origin, onFile, onStatus = () => {}, onError = () => {},
-  iceServers = [], iceTransportPolicy = "all"
+  iceServers = [], iceTransportPolicy = "all", pairingKey
 }) {
   if (!["browser", "phone"].includes(role)) throw new Error("invalid_role");
   if (!session || !/^[A-Za-z0-9_-]{32}$/.test(session.id)) {
@@ -17,6 +18,13 @@ export async function connectRemotePeer({
   const token = role === "browser" ? session.browserToken : session.phoneToken;
   if (!/^[A-Za-z0-9_-]{43}$/.test(token || "")) {
     throw new Error("missing_pairing_capability");
+  }
+  // Required even for staging: a bearer signaling token alone is NOT
+  // sufficient to authorize the remote DTLS identity. The secret only
+  // crosses devices via the explicit QR pairing payload, never signaling.
+  if (typeof pairingKey !== "string" ||
+      !/^[A-Za-z0-9_-]{43}$/.test(pairingKey)) {
+    throw new Error("dtls_qr_pairing_required");
   }
   const endpoint = new URL("/api/remote/" + session.id, base);
   // Explicit staging/test injection only. Defaults remain host-only;
@@ -30,6 +38,8 @@ export async function connectRemotePeer({
   let polling = false;
   let cursor = 0;
   let remoteDescriptionSet = false;
+  let offerSdpSha256 = null;
+  let remoteDtlsVerified = false;
   let remoteProtocol = null;
   let localChannel = null;
   const pendingIce = [];
@@ -76,12 +86,22 @@ export async function connectRemotePeer({
       if (offer.type !== "offer" || typeof offer.sdp !== "string") {
         throw new Error("invalid_remote_offer");
       }
-      await peer.setRemoteDescription(offer);
+      if (remoteDescriptionSet || offerSdpSha256) throw new Error("duplicate_remote_offer");
+      const verified = await verifyDtlsProof(
+        pairingKey, session.id, "offer", offer.sdp, offer.qrProof
+      );
+      offerSdpSha256 = verified.sdpSha256;
+      await peer.setRemoteDescription({ type: offer.type, sdp: offer.sdp });
       remoteDescriptionSet = true;
+      remoteDtlsVerified = true;
       await addCandidates();
       const answer = await peer.createAnswer();
       await peer.setLocalDescription(answer);
-      await sendSignal("answer", JSON.stringify(peer.localDescription.toJSON()));
+      const local = peer.localDescription.toJSON();
+      const proof = await makeDtlsProof(
+        pairingKey, session.id, "answer", local.sdp, offerSdpSha256
+      );
+      await sendSignal("answer", JSON.stringify({ ...local, qrProof: proof.qrProof }));
       return;
     }
     if (signal.kind === "answer" && role === "browser") {
@@ -89,8 +109,13 @@ export async function connectRemotePeer({
       if (answer.type !== "answer" || typeof answer.sdp !== "string") {
         throw new Error("invalid_remote_answer");
       }
-      await peer.setRemoteDescription(answer);
+      if (remoteDescriptionSet || !offerSdpSha256) throw new Error("unexpected_remote_answer");
+      await verifyDtlsProof(
+        pairingKey, session.id, "answer", answer.sdp, answer.qrProof, offerSdpSha256
+      );
+      await peer.setRemoteDescription({ type: answer.type, sdp: answer.sdp });
       remoteDescriptionSet = true;
+      remoteDtlsVerified = true;
       await addCandidates();
       return;
     }
@@ -122,7 +147,9 @@ export async function connectRemotePeer({
       cursor = batch.nextCursor;
     } catch (error) {
       onError(error);
-      if (String(error.message).startsWith("signal_poll_404")) close();
+      // Any invalid SDP / QR identity proof is terminal for the session:
+      // do not retry an untrusted offer or permit the channel to open.
+      close();
     } finally { polling = false; }
   }
 
@@ -142,14 +169,19 @@ export async function connectRemotePeer({
     attach(localChannel);
     const offer = await peer.createOffer();
     await peer.setLocalDescription(offer);
-    await sendSignal("offer", JSON.stringify(peer.localDescription.toJSON()));
+    const local = peer.localDescription.toJSON();
+    const proof = await makeDtlsProof(pairingKey, session.id, "offer", local.sdp);
+    offerSdpSha256 = proof.sdpSha256;
+    await sendSignal("offer", JSON.stringify({ ...local, qrProof: proof.qrProof }));
   }
 
   return {
     peer, close,
-    get protocol() { return remoteProtocol; },
+    get authenticated() { return remoteDtlsVerified && !closed; },
+    get protocol() { return remoteDtlsVerified && !closed ? remoteProtocol : null; },
     async sendFile(file) {
-      if (!remoteProtocol || remoteProtocol.channel.readyState !== "open") {
+      if (!remoteDtlsVerified || closed ||
+          !remoteProtocol || remoteProtocol.channel.readyState !== "open") {
         throw new Error("datachannel_not_ready");
       }
       return remoteProtocol.sendFile(file);

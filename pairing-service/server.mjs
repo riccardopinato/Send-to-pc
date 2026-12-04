@@ -143,6 +143,7 @@ export function createApp({ remoteStaging = false } = {}) {
       const fileName = {
         "/remote-staging": "remote-staging.html",
         "/remote-browser-peer.mjs": "remote-browser-peer.mjs",
+        "/remote-dtls-qr.mjs": "remote-dtls-qr.mjs",
         "/remote-file-protocol.mjs": "remote-file-protocol.mjs",
         "/remote-staging.js": "remote-staging.js"
       }[pathname];
