@@ -54,9 +54,12 @@ try {
     if (!response.ok) throw new Error("Cannot create remote staging session");
     const session = await response.json();
     const { connectRemotePeer } = await import("/remote-browser-peer.mjs");
+    const { createRemoteQrPairing } = await import("/remote-dtls-qr.mjs");
+    const pairing = createRemoteQrPairing(session, location.origin);
     window.interop = { incoming: null, reverseAck: null, errors: [], states: [] };
     const peer = await connectRemotePeer({
       role: "browser", session, iceServers, iceTransportPolicy,
+      pairingKey: pairing.pairingKey,
       onStatus: status => window.interop.states.push(status),
       onFile: async file => {
         const bytes = new Uint8Array(await file.blob.arrayBuffer());
@@ -83,18 +86,20 @@ try {
       onError: err => window.interop.errors.push(err.message)
     });
     window.interop.peer = peer;
-    return session;
+    // CI transfers these exact QR contents to the Android instrumentation
+    // without signaling them. This is NOT a real optical QR scan.
+    return { session, qrText: pairing.qrText };
   }, { iceServers, iceTransportPolicy });
 
   // Forward Android loopback HTTP signaling through the emulator to this
   // locally bound Node process. SDP/ICE never leaves this GitHub runner.
   await run("adb", ["reverse", "tcp:" + PORT, "tcp:" + PORT]);
+  const qrPayload = Buffer.from(session.qrText, "utf8").toString("base64url");
   const instrumentArgs = [
     "shell", "am", "instrument", "-w",
     "-e", "class", "com.riccardopinato.inviaalpc.transfer.AndroidChromiumInteropInstrumentedTest",
     "-e", "remoteOrigin", origin,
-    "-e", "remoteId", session.id,
-    "-e", "remotePhoneToken", session.phoneToken
+    "-e", "remoteQrPayload", qrPayload
   ];
   if (useLocalTurn) instrumentArgs.push(
     "-e", "remoteTurnUrl", process.env.CI_TURN_URL_ANDROID,
