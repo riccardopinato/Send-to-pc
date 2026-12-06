@@ -68,6 +68,7 @@ el("begin").addEventListener("click", async () => {
     }, 1000);
     peer = await connectRemotePeer({
       role: "browser", session, pairingKey: pairing.pairingKey,
+      enableV2: true,
       onFile: async file => {
         if (latestDownload) URL.revokeObjectURL(latestDownload);
         latestDownload = URL.createObjectURL(file.blob);
@@ -78,8 +79,20 @@ el("begin").addEventListener("click", async () => {
         link.hidden = false;
         status("File ricevuto e verificato con SHA-256.");
       },
+      onFileV2: async file => {
+        if (latestDownload) URL.revokeObjectURL(latestDownload);
+        latestDownload = URL.createObjectURL(file.blob);
+        const link = el("download");
+        link.href = latestDownload;
+        link.download = file.name;
+        link.textContent = "Salva file v2 verificato (" + file.blob.size + " byte)";
+        link.hidden = false;
+        status("File v2 ricevuto e verificato con SHA-256, salvato temporaneamente in OPFS.");
+      },
       onStatus: message => {
-        if (message === "datachannel_open") {
+        if (message === "v2_channel_open") {
+          status("Peer verificato: streaming v2 disponibile.");
+        } else if (message === "datachannel_open") {
           ready(true);
           status("Telefono autenticato, DataChannel pronto.");
         } else if (message === "datachannel_closed" || message === "peer_failed") {
@@ -101,16 +114,23 @@ el("begin").addEventListener("click", async () => {
 el("send").addEventListener("click", async () => {
   const file = el("file").files?.[0];
   if (!file || !peer || !peer.authenticated || busy) return;
-  if (file.size > 16 * 1024 * 1024) {
-    status("File oltre 16 MiB: attendere streaming v2 prima di tentare.");
+  const useStreamingV2 = file.size > 16 * 1024 * 1024;
+  if (useStreamingV2 && (
+      file.size > 8 * 1024 * 1024 * 1024 ||
+      peer.streaming?.channel.readyState !== "open"
+  )) {
+    status("Streaming v2 non disponibile o file oltre il limite di 8 GiB.");
     return;
   }
   busy = true;
   ready(false);
   status("Invio in corso...");
   try {
-    const ack = await peer.sendFile(file);
-    status("Trasferimento confermato: " + ack.size + " byte, SHA-256 " + ack.sha256);
+    const ack = useStreamingV2
+      ? await peer.sendFileV2(file)
+      : await peer.sendFile(file);
+    status("Trasferimento " + (useStreamingV2 ? "v2" : "v1") +
+      " confermato: " + ack.size + " byte, SHA-256 " + ack.sha256);
   } catch (error) {
     status("Invio non riuscito: " + error.message);
   } finally {
