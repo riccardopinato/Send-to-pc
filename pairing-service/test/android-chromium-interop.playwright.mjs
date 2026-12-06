@@ -56,10 +56,11 @@ try {
     const { connectRemotePeer } = await import("/remote-browser-peer.mjs");
     const { createRemoteQrPairing } = await import("/remote-dtls-qr.mjs");
     const pairing = createRemoteQrPairing(session, location.origin);
-    window.interop = { incoming: null, reverseAck: null, errors: [], states: [] };
+    window.interop = { incoming: null, reverseAck: null, v2Ack: null,
+      errors: [], states: [] };
     const peer = await connectRemotePeer({
       role: "browser", session, iceServers, iceTransportPolicy,
-      pairingKey: pairing.pairingKey,
+      pairingKey: pairing.pairingKey, enableV2: true,
       onStatus: status => window.interop.states.push(status),
       onFile: async file => {
         const bytes = new Uint8Array(await file.blob.arrayBuffer());
@@ -78,6 +79,20 @@ try {
               type: "application/octet-stream"
             });
             window.interop.reverseAck = await peer.sendFile(outgoing);
+            for (let attempt = 0;
+                 attempt < 120 && peer.streaming?.channel.readyState !== "open";
+                 attempt++) {
+              await new Promise(resolve => setTimeout(resolve, 50));
+            }
+            if (peer.streaming?.channel.readyState !== "open") {
+              throw new Error("v2_channel_not_open");
+            }
+            const big = new Uint8Array(262183).map((_, i) => (i * 29 + 11) & 255);
+            window.interop.v2Ack = await peer.sendFileV2(
+              new File([big], "chromium-v2-to-android.bin", {
+                type: "application/octet-stream"
+              })
+            );
           } catch (error) {
             window.interop.errors.push(error.message);
           }
@@ -130,17 +145,21 @@ try {
 
   await page.waitForFunction(() =>
     window.interop?.incoming?.size === 98343 &&
-    window.interop?.reverseAck?.size === 32791, null, { timeout: 10000 });
+    window.interop?.reverseAck?.size === 32791 &&
+    window.interop?.v2Ack?.size === 262183, null, { timeout: 10000 });
   const result = await page.evaluate(() => ({
     incoming: window.interop.incoming,
     ack: window.interop.reverseAck,
+    ackV2: window.interop.v2Ack,
     errors: window.interop.errors
   }));
   assert.match(result.incoming.sha256, /^[a-f0-9]{64}$/);
   assert.match(result.ack.sha256, /^[a-f0-9]{64}$/);
+  assert.match(result.ackV2.sha256, /^[a-f0-9]{64}$/);
   assert.deepEqual(result.errors, []);
   assert.deepEqual(jsErrors, []);
   console.log("PASS: Real Android emulator ↔ Chromium RTCDataChannel; 98,343 + 32,791 bytes, SHA256 and ACK.");
+  console.log("PASS: Authenticated Chromium v2 streaming → Android native journal; 262,183 bytes, persistent chunks, SHA256 and final ACK.");
   await page.evaluate(() => window.interop.peer.close());
   await page.close();
 } finally {
