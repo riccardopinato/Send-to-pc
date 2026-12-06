@@ -1,5 +1,7 @@
 package com.riccardopinato.inviaalpc.transfer
 
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -51,6 +53,8 @@ class RemoteStagingActivity : ComponentActivity() {
     private var candidateQr by mutableStateOf<RemoteDtlsQrBinding.QrSession?>(null)
     private var connected by mutableStateOf(false)
     private var sending by mutableStateOf(false)
+    private var streamingV2 by mutableStateOf(false)
+    private var pausedV2 by mutableStateOf(false)
     private var peer: AndroidWebRtcStagingPeer? = null
     private var bridge: AndroidRemoteSignalBridge? = null
     private var signalJob: Job? = null
@@ -73,9 +77,18 @@ class RemoteStagingActivity : ComponentActivity() {
     }
 
     private val filePicker = registerForActivityResult(
-        ActivityResultContracts.GetContent()
+        ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null && connected && !sending) sendSelectedFile(uri)
+        if (uri != null && connected && !sending) {
+            // SAF grants allow a user to reselect a partial after app restart.
+            // No file content is sent to the signaling service.
+            runCatching {
+                contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            sendSelectedFile(uri)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -125,8 +138,18 @@ class RemoteStagingActivity : ComponentActivity() {
                             Button(
                                 modifier = Modifier.fillMaxWidth(),
                                 enabled = !sending,
-                                onClick = { filePicker.launch("*/*") }
-                            ) { Text("Seleziona e invia file (max 16 MiB)") }
+                                onClick = { filePicker.launch(arrayOf("*/*")) }
+                            ) { Text("Seleziona file da inviare (v1 o v2 streaming)") }
+                            if (streamingV2 && sending) {
+                                OutlinedButton(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        pausedV2 = !pausedV2
+                                        if (pausedV2) peer?.pauseFileV2()
+                                        else peer?.resumeFileV2()
+                                    }
+                                ) { Text(if (pausedV2) "Riprendi invio" else "Metti in pausa") }
+                            }
                         }
                         if (peer != null) {
                             OutlinedButton(
@@ -198,6 +221,14 @@ class RemoteStagingActivity : ComponentActivity() {
                         connected = rtcReady()
                         screenStatus = if (connected) "Peer verificato: trasferimento pronto."
                         else "Attesa dell'autenticazione del peer."
+                    } else if (state.startsWith("v2_tx_")) {
+                        val parts = state.removePrefix("v2_tx_").split("_ack_", "_of_")
+                        if (parts.size == 3) {
+                            screenStatus = "Streaming v2: " + parts[1] + " / " +
+                                parts[2] + " byte confermati dal ricevente"
+                        }
+                    } else if (state == "v2_channel_OPEN") {
+                        screenStatus = "Streaming v2 disponibile (QR autenticato)."
                     } else if (state == "channel_CLOSED") {
                         connected = false
                         screenStatus = "Canale chiuso."
@@ -246,36 +277,63 @@ class RemoteStagingActivity : ComponentActivity() {
     private fun sendSelectedFile(uri: Uri) {
         val rtc = peer ?: return
         sending = true
-        screenStatus = "Lettura file in corso (limite 16 MiB)..."
+        pausedV2 = false
+        screenStatus = "Preparazione del file e calcolo SHA-256 incrementale..."
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                val name = contentResolver.query(
-                    uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null
-                )?.use { cursor ->
-                    if (cursor.moveToFirst()) cursor.getString(0) else null
-                } ?: "file.bin"
-                val bytes = ByteArrayOutputStream()
-                contentResolver.openInputStream(uri)?.use { input ->
-                    val buffer = ByteArray(16 * 1024)
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        require(bytes.size() + count <= AndroidWebRtcStagingPeer.MAX_FILE_SIZE) {
-                            "file_too_large"
-                        }
-                        bytes.write(buffer, 0, count)
+                val file = rtc.prepareFileV2(uri)
+                val isV2 = file.size > AndroidWebRtcStagingPeer.MAX_FILE_SIZE
+                if (isV2) {
+                    check(rtc.v2Ready) { "v2_channel_not_ready" }
+                    runOnUiThread { streamingV2 = true }
+                    val prefs = getSharedPreferences("debug_v2_resume_source", Context.MODE_PRIVATE)
+                    val identity = uri.toString() + ":" + file.name + ":" +
+                        file.size + ":" + file.sha256
+                    val savedId = prefs.getString("transfer_id", null)
+                    val id = if (prefs.getString("identity", null) == identity &&
+                        savedId != null && runCatching { UUID.fromString(savedId) }.isSuccess
+                    ) savedId else UUID.randomUUID().toString()
+                    // A nonsecret transfer identifier survives process/network
+                    // restart, but only for the SAME exact file/hash metadata.
+                    check(prefs.edit().putString("identity", identity)
+                        .putString("transfer_id", id).commit()) {
+                        "resume_id_not_persisted"
                     }
-                } ?: error("file_unreadable")
-                val sha256 = rtc.sendFile(name, bytes.toByteArray())
+                    val result = rtc.sendFileV2(file, id)
+                    check(result == file.sha256) { "v2_final_ack_invalid" }
+                    prefs.edit().clear().apply()
+                } else {
+                    val bytes = ByteArrayOutputStream()
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            require(bytes.size() + count <= AndroidWebRtcStagingPeer.MAX_FILE_SIZE) {
+                                "file_too_large"
+                            }
+                            bytes.write(buffer, 0, count)
+                        }
+                    } ?: error("file_unreadable")
+                    val result = rtc.sendFile(file.name, bytes.toByteArray())
+                    check(result == file.sha256) { "source_changed_during_v1_send" }
+                }
                 runOnUiThread {
-                    screenStatus = "Invio confermato con SHA-256: " + sha256.take(16) + "…"
+                    screenStatus = "Trasferimento " + (if (isV2) "v2" else "v1") +
+                        " completo. SHA-256 verificato dal ricevente: " +
+                        file.sha256.take(16) + "…"
                 }
             } catch (_: Exception) {
                 runOnUiThread {
-                    screenStatus = "Invio non riuscito: file oltre 16 MiB o collegamento perso."
+                    screenStatus = "Invio non riuscito. L'eventuale ID v2 resta " +
+                        "disponibile per un nuovo QR e la riselezione dello stesso file."
                 }
             } finally {
-                runOnUiThread { sending = false }
+                runOnUiThread {
+                    sending = false
+                    streamingV2 = false
+                    pausedV2 = false
+                }
             }
         }
     }
@@ -290,6 +348,8 @@ class RemoteStagingActivity : ComponentActivity() {
         candidateQr = null
         connected = false
         sending = false
+        streamingV2 = false
+        pausedV2 = false
         if (revoke && old != null) {
             lifecycleScope.launch(Dispatchers.IO) {
                 runCatching { old.closeSession() }
