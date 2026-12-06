@@ -1,3 +1,8 @@
+// Explicitly opt-in, only for the local remote QR lab APK. All standard
+// debug/QA/slim/release builds remain byte-for-byte configured as before.
+val remoteLabCompactArm64 =
+    providers.gradleProperty("remoteLabCompactArm64").orNull == "true"
+
 val pcQrPairingOrigin = providers.environmentVariable("PC_QR_PAIRING_ORIGIN").orNull.orEmpty().trimEnd('/')
 require(pcQrPairingOrigin.isEmpty() ||
     Regex("^https://[A-Za-z0-9][A-Za-z0-9.-]*(?::[0-9]{2,5})?$").matches(pcQrPairingOrigin)) {
@@ -105,7 +110,19 @@ android {
 
     buildTypes {
         debug {
-            isMinifyEnabled = false
+            // The regular debug build stays universal and unminified so the
+            // existing x86_64 emulator integration test is unaffected.
+            // -PremoteLabCompactArm64=true creates a physical-phone-only
+            // optimized arm64 debug APK, not a Play-signed release.
+            isMinifyEnabled = remoteLabCompactArm64
+            if (remoteLabCompactArm64) {
+                isShrinkResources = true
+                ndk.abiFilters += setOf("arm64-v8a")
+                proguardFiles(
+                    getDefaultProguardFile("proguard-android-optimize.txt"),
+                    "proguard-rules.pro"
+                )
+            }
             manifestPlaceholders["ADMOB_APP_ID"] =
                 testAdMobAppId
             buildConfigField(
