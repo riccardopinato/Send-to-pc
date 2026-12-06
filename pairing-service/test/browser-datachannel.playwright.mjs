@@ -51,6 +51,12 @@ try {
   assert(postBodies.every(body => !body.includes("pairingKey")),
     "The QR pairing key was transmitted to server-side signaling");
   await qrPage.locator("#end").click();
+  // Revocation waits for the server-side DELETE; click dispatch alone is
+  // not proof that the asynchronous security-sensitive action completed.
+  await qrPage.waitForFunction(
+    () => document.querySelector("#log")?.textContent?.includes("revocata"),
+    null, { timeout: 10000 }
+  );
   assert.match(await qrPage.locator("#log").innerText(), /revocata/);
   await qrPage.close();
 
