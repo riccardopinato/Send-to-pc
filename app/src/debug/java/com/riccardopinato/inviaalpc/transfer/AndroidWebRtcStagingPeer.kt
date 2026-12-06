@@ -15,6 +15,7 @@ import org.webrtc.RtpReceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.UUID
@@ -36,7 +37,8 @@ class AndroidWebRtcStagingPeer(
     private val onStatus: (String) -> Unit = {},
     private val iceServers: List<PeerConnection.IceServer> = emptyList(),
     private val relayOnly: Boolean = false,
-    private val qrBinding: RemoteDtlsQrBinding? = null
+    private val qrBinding: RemoteDtlsQrBinding? = null,
+    private val onFileV2: ((name: String, file: File, sha256: String) -> Unit)? = null
 ) : AutoCloseable {
     companion object {
         const val MAX_FILE_SIZE = 16 * 1024 * 1024
@@ -80,6 +82,11 @@ class AndroidWebRtcStagingPeer(
     @Volatile private var remoteDtlsVerified = false
     @Volatile private var offerSdpSha256: String? = null
     @Volatile private var channel: DataChannel? = null
+    @Volatile private var channelV2: DataChannel? = null
+    private val receiverV2: AndroidRemoteV2Receiver? =
+        if (qrBinding != null && onFileV2 != null)
+            AndroidRemoteV2Receiver(RemoteV2Journal(context), onFileV2)
+        else null
     @Volatile private var pendingAck: CompletableDeferred<String>? = null
     @Volatile private var pendingAckId: String? = null
 
@@ -134,7 +141,14 @@ class AndroidWebRtcStagingPeer(
         (qrBinding == null || remoteDtlsVerified) &&
         channel?.state() == DataChannel.State.OPEN
 
+    val v2Ready: Boolean get() = !closed.get() && remoteDtlsVerified &&
+        channelV2?.state() == DataChannel.State.OPEN
+
     private fun bindChannel(candidate: DataChannel) {
+        if (candidate.label() == "send-to-pc-file-v2" && receiverV2 != null) {
+            bindV2Channel(candidate)
+            return
+        }
         if (candidate.label() != CHANNEL_LABEL || channel != null) {
             candidate.close()
             onStatus("rejected_extra_channel")
@@ -165,6 +179,50 @@ class AndroidWebRtcStagingPeer(
             }
         })
         channel = candidate
+    }
+
+    private fun bindV2Channel(candidate: DataChannel) {
+        if (channelV2 != null || qrBinding == null) {
+            candidate.close()
+            onStatus("v2_rejected_extra_channel")
+            return
+        }
+        candidate.registerObserver(object : DataChannel.Observer {
+            override fun onBufferedAmountChange(previousAmount: Long) {}
+            override fun onStateChange() {
+                onStatus("v2_channel_" + candidate.state().name)
+            }
+            override fun onMessage(buffer: DataChannel.Buffer) {
+                if (closed.get()) return
+                if (!remoteDtlsVerified) {
+                    onStatus("v2_auth_error_before_transfer")
+                    candidate.close()
+                    return
+                }
+                val data = buffer.data.slice()
+                val bytes = ByteArray(data.remaining())
+                data.get(bytes)
+                try {
+                    val receiver = receiverV2 ?: error("v2_unavailable")
+                    val reply = if (buffer.binary) receiver.onBinary(bytes)
+                        else receiver.onText(String(bytes, Charsets.UTF_8))
+                    if (reply != null) {
+                        check(candidate.send(
+                            DataChannel.Buffer(
+                                ByteBuffer.wrap(reply.toByteArray(Charsets.UTF_8)), false
+                            )
+                        )) { "v2_reply_failed" }
+                    }
+                } catch (_: Exception) {
+                    receiverV2?.abandonWithoutDeletingPartial()
+                    onStatus("v2_rejected_invalid_frame")
+                    // Fail closed; a new QR-authenticated session can resume
+                    // from the last durable checkpoint.
+                    candidate.close()
+                }
+            }
+        })
+        channelV2 = candidate
     }
 
     fun startOffer() {
@@ -384,6 +442,8 @@ class AndroidWebRtcStagingPeer(
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         pendingAck?.cancel()
+        receiverV2?.abandonWithoutDeletingPartial()
+        runCatching { channelV2?.dispose() }
         runCatching { channel?.dispose() }
         runCatching { peer.dispose() }
         runCatching { factory.dispose() }
