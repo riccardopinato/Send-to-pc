@@ -8,6 +8,7 @@ on:
   push:
     branches:
       - "feat/remote-datachannel-browser-staging"
+      - "feat/remote-v2-browser-resume-ux"
     paths:
       - "pairing-service/**"
       - ".github/workflows/remote-browser-datachannel.yml"
