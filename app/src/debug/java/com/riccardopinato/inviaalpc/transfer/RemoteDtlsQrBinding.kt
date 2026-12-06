@@ -35,6 +35,20 @@ class RemoteDtlsQrBinding(
             val binding: RemoteDtlsQrBinding
         )
 
+        // Physical camera scans yield the raw JSON content; the emulator CI
+        // sends the same data as base64url solely to protect shell escaping.
+        // Both paths share the identical strict validation and origin pinning.
+        fun fromScannedQr(
+            qrText: String,
+            expectedOrigin: String,
+            now: Long = System.currentTimeMillis()
+        ): QrSession {
+            require(qrText.length in 100..1500) { "invalid_qr" }
+            val encoded = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(qrText.toByteArray(Charsets.UTF_8))
+            return fromEncodedQr(encoded, expectedOrigin, now)
+        }
+
         fun fromEncodedQr(
             encoded: String,
             expectedOrigin: String,
