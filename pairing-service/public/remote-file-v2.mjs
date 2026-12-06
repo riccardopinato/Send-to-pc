@@ -90,7 +90,10 @@ export class RemoteFileProtocolV2 {
       this.queue = this.queue.then(() => this._message(event))
         .catch(error => this._failure(error));
     };
-    this.onClose = () => this._failure(new Error("datachannel_closed"));
+    // A verified, idle channel may close normally after the peer has
+    // finished and received the final ACK. Only an in-flight close is a
+    // transfer failure; this matches the established v1 semantics.
+    this.onClose = () => this._failure(new Error("datachannel_closed"), true);
     channel.addEventListener("message", this.onMessage);
     channel.addEventListener("close", this.onClose);
   }
@@ -102,9 +105,10 @@ export class RemoteFileProtocolV2 {
     this.channel.send(content);
   }
 
-  _failure(reason) {
+  _failure(reason, quietIfIdle = false) {
     const error = reason instanceof Error ? reason : new Error(String(reason));
     if (this.closed) return;
+    const inFlight = Boolean(this.sending || this.receiving);
     this.closed = true;
     const sending = this.sending;
     this.sending = null;
@@ -116,7 +120,7 @@ export class RemoteFileProtocolV2 {
     this.channel.removeEventListener("message", this.onMessage);
     this.channel.removeEventListener("close", this.onClose);
     try { if (this.channel.readyState === "open") this.channel.close(); } catch {}
-    this.onError(error);
+    if (!quietIfIdle || inFlight) this.onError(error);
   }
 
   async _drain() {
@@ -328,6 +332,6 @@ export class RemoteFileProtocolV2 {
 
   close() {
     if (this.closed) return;
-    this._failure(new Error("session_closed"));
+    this._failure(new Error("session_closed"), true);
   }
 }
