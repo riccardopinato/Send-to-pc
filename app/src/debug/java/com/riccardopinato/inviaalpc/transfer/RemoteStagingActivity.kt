@@ -183,8 +183,10 @@ class RemoteStagingActivity : ComponentActivity() {
                     } finally {
                         partial.delete()
                     }
-                } catch (_: Exception) {
+                } catch (error: Exception) {
                     runOnUiThread { screenStatus = "Salvataggio non riuscito: verifica spazio libero." }
+                    // Do not ACK a file that failed to persist on disk.
+                    throw error
                 }
             },
             onStatus = { state ->
