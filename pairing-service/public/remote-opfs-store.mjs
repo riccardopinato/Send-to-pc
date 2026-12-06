@@ -148,7 +148,7 @@ export class RemoteOpfsStore {
         }
         meta.completed = true;
         meta.updatedAt = Date.now();
-        await this._persistMetadata(dir, id, meta);
+        await store._persistMetadata(dir, id, meta);
         // Blob snapshot is passed to the caller, which must explicitly request
         // download. Keep the durable file until user cleanup/expiry.
         return file;
