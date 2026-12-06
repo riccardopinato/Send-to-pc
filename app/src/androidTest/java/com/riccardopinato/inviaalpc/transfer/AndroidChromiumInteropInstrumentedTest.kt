@@ -62,6 +62,7 @@ class AndroidChromiumInteropInstrumentedTest {
         val sentSignals = ConcurrentLinkedQueue<String>()
         val receivedSignals = ConcurrentLinkedQueue<String>()
         val fromBrowser = AtomicReference<ByteArray>()
+        val fromBrowserV2 = AtomicReference<ByteArray>()
         val peer = AndroidWebRtcStagingPeer(
             InstrumentationRegistry.getInstrumentation().targetContext,
             isOfferer = false,
@@ -82,7 +83,8 @@ class AndroidChromiumInteropInstrumentedTest {
             },
             iceServers = iceServers,
             relayOnly = useTurn,
-            qrBinding = qr.binding
+            qrBinding = qr.binding,
+            onFileV2 = { _, file, _ -> fromBrowserV2.set(file.readBytes()) }
         )
         try {
             var cursor = 0L
@@ -112,6 +114,14 @@ class AndroidChromiumInteropInstrumentedTest {
             }
             val expected = ByteArray(32791) { i -> ((i * 19 + 3) and 255).toByte() }
             assertArrayEquals(expected, incoming)
+            // Browser v2 uses bounded slices and checkpoints to the Android
+            // private journal. Check the real native received file bytes.
+            val inboundV2 = withTimeout(60_000) {
+                while (fromBrowserV2.get() == null) delay(50)
+                fromBrowserV2.get()!!
+            }
+            val expectedV2 = ByteArray(262183) { i -> ((i * 29 + 11) and 255).toByte() }
+            assertArrayEquals(expectedV2, inboundV2)
             assertTrue("Unexpected signaling or native errors: $errors", errors.isEmpty())
         } finally {
             peer.close()
