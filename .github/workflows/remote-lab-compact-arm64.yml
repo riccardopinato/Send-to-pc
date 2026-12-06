@@ -1,0 +1,95 @@
+name: Remote Lab compact ARM64 debug size experiment
+
+on:
+  push:
+    branches:
+      - "experiment/remote-lab-compact-arm64"
+    paths:
+      - "app/**"
+      - ".github/workflows/remote-lab-compact-arm64.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: remote-lab-compact-arm64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compact-arm64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact source SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup Java
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+
+      - name: SDK 36
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+
+      - name: Gradle
+        uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+
+      - name: Build minified ARM64-only debug QR Lab
+        run: ./gradlew :app:assembleDebug -PremoteLabCompactArm64=true --stacktrace
+
+      - name: Inspect exact APK size and ABI payload
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, zipfile
+          from pathlib import Path
+          apk=Path("app/build/outputs/apk/debug/app-debug.apk")
+          assert apk.is_file(), "compact APK missing"
+          total=apk.stat().st_size
+          with zipfile.ZipFile(apk) as z:
+              members=z.infolist()
+              libs=[i for i in members if i.filename.startswith("lib/")]
+              abis=sorted({i.filename.split("/")[1] for i in libs})
+              assert abis == ["arm64-v8a"], f"Unexpected architecture(s): {abis}"
+              assert any(i.filename.endswith("/libjingle_peerconnection_so.so") for i in libs), "Native WebRTC missing"
+              dex=sum(i.file_size for i in members if i.filename.endswith(".dex"))
+              native=sum(i.file_size for i in libs)
+          assert total < 95093023, f"No reduction: {total} bytes"
+          print(f"COMPACT_APK_BYTES={total}")
+          print(f"COMPACT_APK_MB={total/1e6:.2f}")
+          print(f"COMPACT_APK_MIB={total/(1024*1024):.2f}")
+          print(f"REDUCTION_PCT={(1-total/95093023)*100:.2f}")
+          report={
+            "build":"EXPERIMENTAL_DEBUG_ARM64_R8",
+            "source_sha":"${{ github.sha }}",
+            "baseline_debug_bytes":95093023,
+            "compact_apk_bytes":total,
+            "dex_uncompressed_bytes":dex,
+            "native_uncompressed_bytes":native,
+            "included_abis":abis,
+            "apk_sha256":hashlib.sha256(apk.read_bytes()).hexdigest(),
+            "device_QA":"NOT_TESTED",
+            "production_release":"NOT_AUTHORIZED"
+          }
+          Path("build").mkdir(exist_ok=True)
+          Path("build/remote-lab-compact-report.json").write_text(json.dumps(report,indent=2))
+          print(json.dumps(report,indent=2))
+          PY
+
+      - name: Upload compact experimental APK and size report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: remote-lab-compact-arm64-${{ github.sha }}
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            build/remote-lab-compact-report.json
+          if-no-files-found: error
+          retention-days: 7
