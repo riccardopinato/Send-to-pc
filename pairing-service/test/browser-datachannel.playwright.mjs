@@ -71,7 +71,8 @@ try {
       (await fetch("http://127.0.0.1:" + prod.address().port + "/remote-browser-peer.mjs")).status,
       404
     );
-    for (const privatePath of ["/remote-connect", "/remote-connect.js", "/vendor/qrcode.js"]) {
+    for (const privatePath of ["/remote-connect", "/remote-connect.js",
+      "/remote-v2-resume-record.mjs", "/vendor/qrcode.js"]) {
       assert.equal(
         (await fetch("http://127.0.0.1:" + prod.address().port + privatePath)).status,
         404, "Staging QR leaked into production origin: " + privatePath
