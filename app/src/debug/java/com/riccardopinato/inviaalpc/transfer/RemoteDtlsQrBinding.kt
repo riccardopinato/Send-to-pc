@@ -17,6 +17,15 @@ class RemoteDtlsQrBinding(
     private val sessionId: String,
     pairingKey: String
 ) {
+    // Public nested type is referenced by the debug Activity; do not
+    // define it inside Companion, where the qualified name is different.
+    data class QrSession(
+        val origin: String,
+        val id: String,
+        val phoneToken: String,
+        val binding: RemoteDtlsQrBinding
+    )
+
     companion object {
         const val PURPOSE = "send-to-pc-remote-dtls-v1"
         const val MAX_TTL_MS = 10 * 60_000L
@@ -26,13 +35,6 @@ class RemoteDtlsQrBinding(
         private val fingerprintPattern = Regex(
             "a=fingerprint:sha-256 ((?:[0-9a-fA-F]{2}:){31}[0-9a-fA-F]{2})",
             RegexOption.IGNORE_CASE
-        )
-
-        data class QrSession(
-            val origin: String,
-            val id: String,
-            val phoneToken: String,
-            val binding: RemoteDtlsQrBinding
         )
 
         // Physical camera scans yield the raw JSON content; the emulator CI
