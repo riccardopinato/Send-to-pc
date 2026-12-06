@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Send to PC — Laboratorio collegamento remoto</title>
+  <style>
+    :root { font: 16px system-ui, sans-serif; color-scheme: light dark; }
+    body { max-width: 720px; margin: 2rem auto; padding: 1.25rem; line-height: 1.55; }
+    h1 { font-size: clamp(1.5rem,5vw,2.1rem); }
+    button, input { font: inherit; }
+    button { border: 0; border-radius: .8rem; color: #fff; background: #2451b8;
+      padding: .8rem 1rem; cursor: pointer; }
+    button:disabled { opacity: .48; cursor: not-allowed; }
+    section { padding: 1rem; border: 1px solid #8886; border-radius: 1rem; margin-block: 1rem; }
+    .controls { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; }
+    #qr { display: inline-block; padding: .8rem; background: #fff; border-radius: .5rem; }
+    #qr img, #qr canvas { display: block; max-width: 100%; }
+    #log { overflow-wrap: anywhere; white-space: pre-wrap; min-height: 2rem; }
+    .small { font-size: .9rem; }
+  </style>
+</head>
+<body>
+  <h1>Collega Android al PC</h1>
+  <p>Laboratorio WebRTC: crea un QR temporaneo sul PC, inquadralo con l'app Android
+    <strong>debug</strong> e verifica il trasferimento tramite DataChannel cifrato.
+    L'ambiente corrente non è un servizio Internet pubblico.</p>
+  <section>
+    <div class="controls">
+      <button id="begin" type="button">Crea QR temporaneo</button>
+      <button id="end" type="button" disabled>Termina e revoca</button>
+    </div>
+    <div id="qr-details" hidden>
+      <p>Il QR contiene una chiave di associazione monouso. Non condividerlo pubblicamente.</p>
+      <div id="qr" role="img" aria-label="QR temporaneo per associare il telefono"></div>
+      <p id="expiry" class="small"></p>
+    </div>
+  </section>
+  <section>
+    <h2>File</h2>
+    <div class="controls">
+      <input id="file" type="file" aria-label="Seleziona file" disabled>
+      <button id="send" type="button" disabled>Invia al telefono</button>
+    </div>
+    <p><a id="download" href="#" hidden>Salva file ricevuto</a></p>
+    <p class="small">Protocollo staging v1: massimo 16 MiB per file, senza ripresa dopo interruzioni.</p>
+  </section>
+  <p id="log" role="status" aria-live="polite">Nessuna sessione attiva.</p>
+  <script src="/vendor/qrcode.js" defer></script>
+  <script type="module" src="/remote-connect.js"></script>
+</body>
+</html>
