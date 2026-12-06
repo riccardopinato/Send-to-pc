@@ -218,3 +218,44 @@ test("v2 closing a DataChannel while a file is pending rejects it", async () => 
   assert.ok(errors.includes("datachannel_closed"));
   left.close(); right.close();
 });
+
+test("v2 synthetic 4-GiB offset uses 64-bit-safe resume math without allocating a large Blob", async () => {
+  // Arithmetic-only fixture. The real Android and OPFS journal suites check
+  // final SHA-256 separately. No claim is made of a physical 4-GiB transfer.
+  const resumedAt = 2 ** 32;
+  const total = resumedAt + V2_CHUNK_BYTES;
+  const tail = new Uint8Array(V2_CHUNK_BYTES).map((_, i) => (i * 13 + 19) & 255);
+  const sparse = new File([], "sparse-offset.bin", { type: "application/octet-stream" });
+  Object.defineProperty(sparse, "size", { value: total });
+  Object.defineProperty(sparse, "slice", {
+    value: (start, end) => {
+      assert.equal(start, resumedAt);
+      assert.equal(end, total);
+      return new Blob([tail]);
+    }
+  });
+  const receiverStore = {
+    async open(manifest) {
+      assert.equal(manifest.size, total);
+      let offset = resumedAt;
+      return {
+        get offset() { return offset; },
+        async write(bytes, start) {
+          assert.equal(start, resumedAt);
+          assert.deepEqual(bytes, tail);
+          offset += bytes.length;
+        },
+        async finalize() {
+          assert.equal(offset, total);
+          return new Blob([tail]); // Synthetic test, not an integrity oracle.
+        }
+      };
+    }
+  };
+  const [a, b] = pair();
+  const sender = new RemoteFileProtocolV2(a, { store: new MemoryStore() });
+  const receiver = new RemoteFileProtocolV2(b, { store: receiverStore });
+  const ack = await sender.sendFile(sparse, { sha256: "0".repeat(64) });
+  assert.equal(ack.size, total);
+  sender.close(); receiver.close();
+});
