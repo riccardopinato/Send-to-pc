@@ -116,8 +116,8 @@ el("begin").addEventListener("click", async () => {
       onStatus: message => {
         if (message === "v2_channel_open") {
           status("Peer verificato: streaming v2 disponibile.");
-        } else if (message.startsWith("v2_progress_send_") && v2Active) {
-          const transferred = Number(message.slice("v2_progress_send_".length));
+        } else if (message.startsWith("v2_progress_send_committed_") && v2Active) {
+          const transferred = Number(message.slice("v2_progress_send_committed_".length));
           const file = el("file").files?.[0];
           if (file && Number.isFinite(transferred) && file.size > 0) {
             el("v2-progress").value = Math.min(100, 100 * transferred / file.size);
