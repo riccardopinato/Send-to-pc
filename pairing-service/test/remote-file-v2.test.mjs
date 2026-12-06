@@ -181,3 +181,40 @@ test("v2 explicit pause/resume does not lose byte integrity", async () => {
   assert.equal(ack.size, 100000);
   sender.close(); receiver.close();
 });
+
+test("v2 clean DataChannel close after final ACK is not reported as an error", async () => {
+  const [a, b] = pair();
+  const errors = [];
+  const left = new RemoteFileProtocolV2(a, {
+    store: new MemoryStore(), onError: e => errors.push(e.message)
+  });
+  const right = new RemoteFileProtocolV2(b, {
+    store: new MemoryStore(), onError: e => errors.push(e.message)
+  });
+  const ack = await left.sendFile(makeFile(100008));
+  assert.equal(ack.size, 100008);
+  b.close();
+  left.close(); right.close();
+  assert.deepEqual(errors, [], "verified idle close must not be a transfer failure");
+});
+
+test("v2 closing a DataChannel while a file is pending rejects it", async () => {
+  const [a, b] = pair();
+  const errors = [];
+  const left = new RemoteFileProtocolV2(a, {
+    store: new MemoryStore(), onError: e => errors.push(e.message)
+  });
+  const right = new RemoteFileProtocolV2(b, {
+    store: new MemoryStore(), onError: e => errors.push(e.message)
+  });
+  left.pause();
+  const pending = left.sendFile(makeFile(180000));
+  for (let attempt = 0; attempt < 30 && !left.sending; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.ok(left.sending, "send should be in flight");
+  b.close();
+  await assert.rejects(pending, /datachannel_closed|channel_closed/);
+  assert.ok(errors.includes("datachannel_closed"));
+  left.close(); right.close();
+});
