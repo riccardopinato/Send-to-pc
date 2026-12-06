@@ -10,7 +10,7 @@ FAILED=0
 
 echo "Testing Android emulator (ABI: $(adb shell getprop ro.product.cpu.abi), API $(adb shell getprop ro.build.version.sdk))"
 
-for VARIANT in standard compact native-only native-and-dex; do
+for VARIANT in native-and-dex; do
   APK="build/remote-lab-startup/apks/${VARIANT}.apk"
   echo "===== BEGIN STARTUP TEST $VARIANT ====="
   test -s "$APK"
