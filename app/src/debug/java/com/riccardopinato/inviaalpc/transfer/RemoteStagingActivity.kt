@@ -155,8 +155,10 @@ class RemoteStagingActivity : ComponentActivity() {
                     try {
                         remote.post(kind, payload)
                     } catch (_: Exception) {
-                        runOnUiThread { screenStatus = "Signaling non disponibile." }
-                        disconnect(revoke = false)
+                        runOnUiThread {
+                            disconnect(revoke = false)
+                            screenStatus = "Signaling non disponibile."
+                        }
                     }
                 }
             },
