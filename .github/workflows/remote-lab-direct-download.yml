@@ -1,0 +1,84 @@
+name: Publish direct-download experimental Android Remote Lab APK
+
+on:
+  push:
+    branches:
+      - "distribution/remote-lab-ultracompact-public-download"
+    paths:
+      - ".github/workflows/remote-lab-direct-download.yml"
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: remote-lab-download-once
+  cancel-in-progress: false
+
+jobs:
+  preview-download:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Fetch already-verified GitHub Actions APK, no rebuild
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p artifact
+          gh run download 47710035940 \
+            --repo riccardopinato/Send-to-pc \
+            --name remote-lab-zip-compression-fe37dc4cf37257f6ff9acc2e088364a52017af50 \
+            --dir artifact
+          find artifact -maxdepth 3 -type f -print
+
+      - name: Pin APK exact SHA256 and copy to public-download filename
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t matched < <(find artifact -type f -name 'remote-lab-native-and-dex.apk')
+          test "${#matched[@]}" -eq 1
+          ACTUAL="$(sha256sum "${matched[0]}" | awk '{print $1}')"
+          EXPECTED="d85a220cfa6b057aa33fecbc7e020d49cc9eb6c3254c6981af18f612e77fad8a"
+          test "$ACTUAL" = "$EXPECTED" || {
+            echo "SHA mismatch: $ACTUAL" >&2
+            exit 1
+          }
+          BYTES="$(stat -c '%s' "${matched[0]}")"
+          test "$BYTES" = "13657554"
+          cp "${matched[0]}" SendToPC-RemoteLab-ARM64-UltraCompact-13.66MB-DEBUG.apk
+          printf '%s  %s\n' "$ACTUAL" "SendToPC-RemoteLab-ARM64-UltraCompact-13.66MB-DEBUG.apk" > APK-SHA256.txt
+          echo "Verified exact known Android CI artifact $BYTES bytes, SHA256 $ACTUAL"
+
+      - name: Publish clearly-labeled non-production prerelease for direct HTTPS download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'NOTES'
+          ## Debug APK — private testing only (not the published app)
+          Standalone experimental APK for Android **ARM64** (13,657,554 bytes; 13.66 MB).
+          Built and signed by CI from source commit `fe37dc4cf37257f6ff9acc2e088364a52017af50`.
+          It retains WebRTC and applies R8 + legacy compressed native and DEX APK packaging.
+
+          - APK SHA256: `d85a220cfa6b057aa33fecbc7e020d49cc9eb6c3254c6981af18f612e77fad8a`.
+          - Binary proven to build and to have APK v2 signing; **no real-phone runtime certification**.
+          - Not Play-signed, not production, do **not** uninstall existing app or overwrite a differently signed app.
+          - Remote laboratory mode still needs pairing-service and ADB/local staging; it is not publicly deployed WAN service.
+          - GitHub Actions evidence: https://github.com/riccardopinato/Send-to-pc/actions/runs/47710035940
+          - Code change review: https://github.com/riccardopinato/Send-to-pc/pull/60
+          NOTES
+          gh release create "remote-lab-arm64-ultracompact-2026-12-07-preview" \
+            --repo riccardopinato/Send-to-pc \
+            --target "fe37dc4cf37257f6ff9acc2e088364a52017af50" \
+            --title "PREVIEW LAB ONLY — Send to PC Android ARM64 13.66 MB" \
+            --prerelease --latest=false \
+            --notes-file notes.md \
+            SendToPC-RemoteLab-ARM64-UltraCompact-13.66MB-DEBUG.apk \
+            APK-SHA256.txt
+
+      - name: Verify the public release points to the exact APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "remote-lab-arm64-ultracompact-2026-12-07-preview" --repo riccardopinato/Send-to-pc \
+            --json url,isPrerelease,assets \
+            --jq '{url,isPrerelease,assets:[.assets[]|{name,size,digest}]}'
