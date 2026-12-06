@@ -45,7 +45,8 @@ class RemoteV2Journal(context: Context) {
             require(SHA256.matches(sha256)) { "invalid_file_hash" }
             require(name.isNotBlank() && name.length <= 120 &&
                 !name.contains('/') && !name.contains('\\') &&
-                name.none { it.code < 32 }) { "invalid_file_name" }
+                name.none { it.code < 32 } &&
+                FileNameUtils.sanitize(name) == name) { "invalid_file_name" }
             require(mime.length <= 100 && mime.none { it.code < 32 }) {
                 "invalid_mime"
             }
