@@ -10,6 +10,7 @@ on:
     branches:
       - "feat/remote-qr-dtls-binding-android"
       - "integration/remote-qr-dtls-unified-v1"
+      - "feat/remote-v2-android-bidirectional-debug"
     paths:
       - "app/**"
       - "pairing-service/**"
@@ -118,6 +119,7 @@ jobs:
             echo "ci_qr_dtls_binding=HMAC_SHA256_SDP_PRE_VERIFY"
             echo "ci_v2_native_journal=EXECUTED_IN_CI_IF_JOB_PASS"
             echo "ci_v2_chromium_to_android_native=262183_BYTES_IF_JOB_PASS"
+            echo "ci_v2_android_to_chromium_opfs=327935_BYTES_IF_JOB_PASS"
             echo "ci_v2_gt16MiB_emulator=NOT_TESTED"
             echo "ci_qr_physical_scan=NOT_TESTED_IN_SIMULATION"
             echo "ci_local_turn=EPHEMERAL_PRIVATE_RELAY_ONLY"
