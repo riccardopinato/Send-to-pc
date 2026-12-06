@@ -44,7 +44,10 @@
       <button id="send" type="button" disabled>Invia al telefono</button>
     </div>
     <p><a id="download" href="#" hidden>Salva file ricevuto</a></p>
-    <p class="small">Protocollo staging v1: massimo 16 MiB per file, senza ripresa dopo interruzioni.</p>
+    <p class="small">File fino a 16 MiB: protocollo v1 già testato.
+      File oltre 16 MiB: streaming v2 sperimentale, con checkpoint persistenti
+      nel ricevente e riconnessione su un nuovo QR autenticato. Limite progettuale
+      8 GiB; non ancora collaudato con file gigabyte su dispositivi fisici.</p>
   </section>
   <p id="log" role="status" aria-live="polite">Nessuna sessione attiva.</p>
   <script src="/vendor/qrcode.js" defer></script>
