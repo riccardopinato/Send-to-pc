@@ -147,6 +147,9 @@ export function createApp({ remoteStaging = false } = {}) {
         "/remote-staging": "remote-staging.html",
         "/remote-browser-peer.mjs": "remote-browser-peer.mjs",
         "/remote-dtls-qr.mjs": "remote-dtls-qr.mjs",
+        "/remote-file-v2.mjs": "remote-file-v2.mjs",
+        "/remote-opfs-store.mjs": "remote-opfs-store.mjs",
+        "/vendor/sha256.min.mjs": "vendor/sha256.min.mjs",
         "/remote-file-protocol.mjs": "remote-file-protocol.mjs",
         "/remote-staging.js": "remote-staging.js"
       }[pathname];
