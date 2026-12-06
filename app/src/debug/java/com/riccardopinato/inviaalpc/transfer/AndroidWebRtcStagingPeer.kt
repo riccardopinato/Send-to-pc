@@ -1,6 +1,7 @@
 package com.riccardopinato.inviaalpc.transfer
 
 import android.content.Context
+import android.net.Uri
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
@@ -87,6 +88,22 @@ class AndroidWebRtcStagingPeer(
         if (qrBinding != null && onFileV2 != null)
             AndroidRemoteV2Receiver(RemoteV2Journal(context), onFileV2)
         else null
+
+    private val senderV2: AndroidRemoteV2Sender? = if (qrBinding != null)
+        AndroidRemoteV2Sender(
+            resolver = context.contentResolver,
+            send = { bytes, binary ->
+                channelV2?.send(
+                    DataChannel.Buffer(ByteBuffer.wrap(bytes), binary)
+                ) == true
+            },
+            isOpen = { v2Ready },
+            bufferedBytes = { channelV2?.bufferedAmount() ?: Long.MAX_VALUE },
+            onProgress = { sent, committed, total ->
+                onStatus("v2_tx_" + sent + "_ack_" + committed + "_of_" + total)
+            }
+        )
+    else null
     @Volatile private var pendingAck: CompletableDeferred<String>? = null
     @Volatile private var pendingAckId: String? = null
 
@@ -204,8 +221,19 @@ class AndroidWebRtcStagingPeer(
                 data.get(bytes)
                 try {
                     val receiver = receiverV2 ?: error("v2_unavailable")
-                    val reply = if (buffer.binary) receiver.onBinary(bytes)
-                        else receiver.onText(String(bytes, Charsets.UTF_8))
+                    val reply = if (buffer.binary) {
+                        receiver.onBinary(bytes)
+                    } else {
+                        val raw = String(bytes, Charsets.UTF_8)
+                        check(raw.length <= 2048) { "v2_control_too_large" }
+                        val kind = JSONObject(raw).getString("type")
+                        if (kind == "resume" || kind == "checkpoint" ||
+                            kind == "complete" ||
+                            (kind == "error" && senderV2?.hasPending == true)) {
+                            (senderV2 ?: error("v2_sender_unavailable")).onControl(raw)
+                            null
+                        } else receiver.onText(raw)
+                    }
                     if (reply != null) {
                         check(candidate.send(
                             DataChannel.Buffer(
@@ -214,6 +242,7 @@ class AndroidWebRtcStagingPeer(
                         )) { "v2_reply_failed" }
                     }
                 } catch (_: Exception) {
+                    senderV2?.abort("v2_invalid_remote_frame")
                     receiverV2?.abandonWithoutDeletingPartial()
                     onStatus("v2_rejected_invalid_frame")
                     // Fail closed; a new QR-authenticated session can resume
@@ -439,8 +468,27 @@ class AndroidWebRtcStagingPeer(
         }
     }
 
+    suspend fun prepareFileV2(uri: Uri): AndroidRemoteV2Sender.Prepared {
+        check(v2Ready) { "v2_not_ready" }
+        return (senderV2 ?: error("v2_sender_not_enabled")).prepare(uri)
+    }
+
+    suspend fun sendFileV2(
+        prepared: AndroidRemoteV2Sender.Prepared,
+        transferId: String = UUID.randomUUID().toString()
+    ): String {
+        check(v2Ready) { "v2_not_ready" }
+        return (senderV2 ?: error("v2_sender_not_enabled"))
+            .sendPrepared(prepared, transferId)
+    }
+
+    fun pauseFileV2() { senderV2?.pause() }
+    fun resumeFileV2() { senderV2?.resume() }
+    fun cancelFileV2() { senderV2?.cancel() }
+
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
+        senderV2?.abort()
         pendingAck?.cancel()
         receiverV2?.abandonWithoutDeletingPartial()
         runCatching { channelV2?.dispose() }

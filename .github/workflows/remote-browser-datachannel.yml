@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: remote-browser-${{ github.ref }}
+  group: remote-browser-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
@@ -75,7 +75,7 @@ jobs:
             echo "source_sha=$(git rev-parse HEAD)"
             echo "scope=Chromium_v1_auth_QR+Chromium_v2_OPFS+Node_unit_tests"
             echo "Android_native_adapter=NOT_TESTED_HERE"
-            echo "Android_v2_streaming=NOT_IMPLEMENTED"
+            echo "Android_v2_streaming=NOT_TESTED_HERE"
             echo "physical_phone=NOT_TESTED"
             echo "different_Internet_networks=NOT_TESTED"
             echo "public_STUN_TURN=NOT_DEPLOYED"

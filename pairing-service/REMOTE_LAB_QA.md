@@ -21,8 +21,11 @@ Integration PR: [#58](https://github.com/riccardopinato/Send-to-pc/pull/58), bas
 - DataChannel v2: separate opt-in browser protocol with incremental SHA-256,
   bounded chunks/backpressure, checkpoint ACKs and OPFS journal; Android debug
   native receiver uses private disk journal, versioned manifest, authoritative
-  offset and final hash. Android v2 **large-file outbound path is not yet a
-  certified production flow**. Do not claim physical >1 GiB handling.
+  offset and final hash. A separate Android SAF sender streams source bytes
+  without whole-file allocations, and the browser UI preserves a nonsecret
+  transfer ID only when the user reselects an identical name/size/MIME/SHA256
+  after new QR approval. CI verifies bidirectional v2 below 1 MiB; **physical
+  >1-GiB uploads and real-network recovery remain NOT CERTIFIED**.
 
 ## Start the isolated local lab (only on a trusted workstation)
 
@@ -60,7 +63,7 @@ Production must not use a public HTTP signaling endpoint.
 | Chromium v2 | RTCDataChannel↔RTCDataChannel, OPFS persisted offset, exact bytes and SHA-256 | same local runner, no real crash |
 | Android build | debug and AndroidTest compile; slim/release no native libjingle | not signed Play candidate |
 | Android instrumentation | QR/HMAC cross-language and v2 journal restart/tamper | emulator not real phone |
-| Android ↔ Chromium | HMAC QR-bound real native/Chromium DTLS with TURN relay-only local, bidirectional v1 and browser→Android v2, byte/hash/final ACK | emulated Android and private TURN on one GitHub runner |
+| Android ↔ Chromium | HMAC QR-bound real native/Chromium DTLS with TURN relay-only local, bidirectional v1 and v2, byte/hash/final ACK | emulated Android and private TURN on one GitHub runner |
 
 A run whose SHA predates the last source change is historical evidence only.
 Final integration verdict is **NOT VERIFIED** until exact-head workflow PASS.
@@ -99,3 +102,16 @@ Final integration verdict is **NOT VERIFIED** until exact-head workflow PASS.
 No automatic merge, store publish, signed APK delivery, public TURN service,
 or production-network compatibility claim is authorized by a laboratory CI
 run. CI PASS, physical PASS and Play readiness are separate states.
+
+## Remote debug QA artifacts (not a release)
+
+The Android–Chromium CI now uploads a debug-only QR Lab APK **only when its
+cross-platform test succeeds**. Its SHA-256 is recorded in the provenance
+artifact. GitHub Actions artifacts expire, and the debug signing key is not
+the persistent Play Store signing identity; do not install as an in-place
+update over a signed production APK. Use the same exact build commit for
+PC browser source, Android APK and run evidence.
+
+After importing the lane PRs, inspect **all four** jobs on the final PR #58
+head: PC QR, browser, Android checks, Android–Chromium. Only exact-head PASS
+is authoritative. Do not auto-merge or claim production-grade WAN support.

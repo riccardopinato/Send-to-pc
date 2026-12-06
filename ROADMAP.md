@@ -206,8 +206,11 @@ a single PR #58, with no public signaling service or TURN provider. The
 staged v1 16-MiB reliable protocol remains separate from v2 streaming.
 Browser v2 has a bounded DataChannel + incremental hashing + OPFS partial
 journal; Android v2 has a dedicated private durable journal and a debug-only
-v2 DataChannel receiver. v2 large outbound Android, production UX,
-physical >1-GiB recovery and WAN connectivity are **NOT CERTIFIED**.
+v2 DataChannel receiver **and** bounded Android SAF outbound sender.
+Browser and Android are each able to send v2 on debug, with incremental hashes,
+checkpoint acknowledgements, explicit pause/reselect and nonsecret resume IDs.
+The real emulator/Chromium test verified both v2 directions at sub-MiB sizes.
+Production UX, physical >1-GiB recovery and WAN connectivity are **NOT CERTIFIED**.
 
 The final integrated source SHA (once fixed) must pass: Node + QR security
 negative tests, Chromium v1+v2, Android unit/build/security, Android
@@ -226,3 +229,11 @@ Remaining acceptance:
 
 No automatic signed APK, Play release, public deployment or production merge
 is implied by a successful emulator run.
+
+### 2026-12-06 — Three independent evidence lanes consolidated
+
+- PR #58 QR/DTLS/v1/v2 input: exact-head run [47704116967](https://github.com/riccardopinato/Send-to-pc/actions/runs/47704116967): Android emulator ↔ real Chromium v1 + browser-to-native v2 PASS.
+- Browser resume control lane: [47704615625](https://github.com/riccardopinato/Send-to-pc/actions/runs/47704615625) PASS (33 Node tests, Chromium v1 and v2).
+- Native v2 outbound lane: [47704421159](https://github.com/riccardopinato/Send-to-pc/actions/runs/47704421159) PASS; real Android→Chromium 327,935 bytes and Chromium→Android 262,183 bytes over the same authenticated CI peer.
+- These are historical **lane** proof. The new unified PR #58 commit must pass the complete matrix again.
+- Do not interpret the configured **8-GiB limit** or synthetic 4-GiB offset test as a verified gigabyte-scale physical transfer.

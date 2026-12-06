@@ -79,7 +79,8 @@ export async function connectRemotePeer({
       store, onFile: onFileV2,
       onError,
       onProgress: detail => onStatus(
-        "v2_progress_" + detail.direction + "_" + detail.transferred
+        "v2_progress_" + detail.direction + "_" +
+          (detail.stage || "persisted") + "_" + detail.transferred
       )
     });
     channel.addEventListener("open", () => onStatus("v2_channel_open"));
