@@ -279,7 +279,12 @@ export function createApp({ remoteStaging = false } = {}) {
 
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
   const port = Number(process.env.PORT || 8080);
-  createApp().listen(port, "127.0.0.1", () => {
-    console.log(`Pairing rendezvous listening on loopback:${port}`);
+  const remoteLab = process.env.ENABLE_LOCAL_REMOTE_LAB === "1" &&
+    process.env.NODE_ENV !== "production";
+  // A local development entrypoint, not a deployment switch. The server
+  // intentionally binds ONLY 127.0.0.1. Internet exposure requires separate
+  // explicit trusted HTTPS reverse-proxy and TURN approvals.
+  createApp({ remoteStaging: remoteLab }).listen(port, "127.0.0.1", () => {
+    console.log(`Pairing rendezvous listening on loopback:${port}; remote lab: ${remoteLab ? "enabled" : "off"}`);
   });
 }
