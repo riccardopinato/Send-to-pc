@@ -32,6 +32,28 @@ try {
   assert.deepEqual(errors, [], "Unexpected browser JavaScript errors");
   await page.close();
 
+  // The actual QR rendered for a physical phone must be generated entirely
+  // inside the browser; do not leak the pairingKey to the signaling server.
+  const qrPage = await browser.newPage();
+  const postBodies = [];
+  qrPage.on("request", request => {
+    if (request.method() === "POST") postBodies.push(request.postData() || "");
+  });
+  assert.equal((await qrPage.goto(url + "/remote-connect")).status(), 200);
+  await qrPage.locator("#begin").click();
+  await qrPage.waitForFunction(() => {
+    const image = document.querySelector("#qr img");
+    return !document.querySelector("#qr-details").hidden &&
+      ((image && image.complete && image.naturalWidth > 0) ||
+       document.querySelector("#qr canvas")?.width > 0);
+  }, null, { timeout: 15000 });
+  assert.equal(await qrPage.locator("#end").isDisabled(), false);
+  assert(postBodies.every(body => !body.includes("pairingKey")),
+    "The QR pairing key was transmitted to server-side signaling");
+  await qrPage.locator("#end").click();
+  assert.match(await qrPage.locator("#log").innerText(), /revocata/);
+  await qrPage.close();
+
   const prod = createApp();
   await new Promise(resolve => prod.listen(0, "127.0.0.1", resolve));
   try {
@@ -43,6 +65,12 @@ try {
       (await fetch("http://127.0.0.1:" + prod.address().port + "/remote-browser-peer.mjs")).status,
       404
     );
+    for (const privatePath of ["/remote-connect", "/remote-connect.js", "/vendor/qrcode.js"]) {
+      assert.equal(
+        (await fetch("http://127.0.0.1:" + prod.address().port + privatePath)).status,
+        404, "Staging QR leaked into production origin: " + privatePath
+      );
+    }
   } finally { await new Promise(resolve => prod.close(resolve)); }
 } finally {
   await browser.close();
