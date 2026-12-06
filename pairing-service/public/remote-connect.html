@@ -43,6 +43,13 @@
       <input id="file" type="file" aria-label="Seleziona file" disabled>
       <button id="send" type="button" disabled>Invia al telefono</button>
     </div>
+    <div id="v2-controls" hidden>
+      <p><progress id="v2-progress" value="0" max="100" aria-label="Avanzamento file"></progress></p>
+      <div class="controls">
+        <button id="v2-pause" type="button">Pausa</button>
+        <button id="v2-cancel" type="button">Annulla trasferimento</button>
+      </div>
+    </div>
     <p><a id="download" href="#" hidden>Salva file ricevuto</a></p>
     <p class="small">File fino a 16 MiB: protocollo v1 già testato.
       File oltre 16 MiB: streaming v2 sperimentale, con checkpoint persistenti
