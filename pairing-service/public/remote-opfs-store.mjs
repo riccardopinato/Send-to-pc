@@ -97,6 +97,7 @@ export class RemoteOpfsStore {
       await dir.getFileHandle(id + ".part", { create: true });
       await this._persistMetadata(dir, id, meta);
     }
+    const store = this;
     const handle = await dir.getFileHandle(id + ".part", { create: false });
     const file = await handle.getFile();
     if (file.size < meta.offset) throw new Error("partial_shorter_than_journal");
@@ -124,7 +125,7 @@ export class RemoteOpfsStore {
         // Metadata advances only AFTER the partial bytes are on disk.
         meta.offset += bytes.byteLength;
         meta.updatedAt = Date.now();
-        await this._persistMetadata(dir, id, meta);
+        await store._persistMetadata(dir, id, meta);
       },
       async finalize() {
         if (meta.offset !== meta.size) throw new Error("opfs_incomplete_transfer");
