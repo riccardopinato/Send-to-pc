@@ -1,5 +1,7 @@
 import { RemoteFileProtocol } from "./remote-file-protocol.mjs";
 import { makeDtlsProof, verifyDtlsProof } from "./remote-dtls-qr.mjs";
+import { RemoteFileProtocolV2 } from "./remote-file-v2.mjs";
+import { RemoteOpfsStore } from "./remote-opfs-store.mjs";
 
 /**
  * Browser WebRTC peer used only by local staging and isolated browser tests.
@@ -9,7 +11,8 @@ import { makeDtlsProof, verifyDtlsProof } from "./remote-dtls-qr.mjs";
  */
 export async function connectRemotePeer({
   session, role, base = location.origin, onFile, onStatus = () => {}, onError = () => {},
-  iceServers = [], iceTransportPolicy = "all", pairingKey
+  iceServers = [], iceTransportPolicy = "all", pairingKey,
+  enableV2 = false, onFileV2 = onFile
 }) {
   if (!["browser", "phone"].includes(role)) throw new Error("invalid_role");
   if (!session || !/^[A-Za-z0-9_-]{32}$/.test(session.id)) {
@@ -41,7 +44,9 @@ export async function connectRemotePeer({
   let offerSdpSha256 = null;
   let remoteDtlsVerified = false;
   let remoteProtocol = null;
+  let remoteV2 = null;
   let localChannel = null;
+  let localV2Channel = null;
   const pendingIce = [];
 
   async function sendSignal(kind, payload) {
@@ -64,9 +69,28 @@ export async function connectRemotePeer({
     channel.addEventListener("close", () => onStatus("datachannel_closed"));
   }
 
+  function attachV2(channel) {
+    if (!enableV2 || remoteV2 ||
+        channel.label !== "send-to-pc-file-v2") {
+      throw new Error("unexpected_v2_channel");
+    }
+    const store = new RemoteOpfsStore();
+    remoteV2 = new RemoteFileProtocolV2(channel, {
+      store, onFile: onFileV2,
+      onError,
+      onProgress: detail => onStatus(
+        "v2_progress_" + detail.direction + "_" + detail.transferred
+      )
+    });
+    channel.addEventListener("open", () => onStatus("v2_channel_open"));
+    channel.addEventListener("close", () => onStatus("v2_channel_closed"));
+  }
+
   peer.ondatachannel = event => {
-    try { attach(event.channel); }
-    catch (error) { onError(error); event.channel.close(); }
+    try {
+      if (event.channel.label === "send-to-pc-file-v2") attachV2(event.channel);
+      else attach(event.channel);
+    } catch (error) { onError(error); event.channel.close(); }
   };
   peer.onicecandidate = event => {
     if (!event.candidate || closed) return;
@@ -160,6 +184,8 @@ export async function connectRemotePeer({
     closed = true;
     clearInterval(interval);
     remoteProtocol?.close();
+    remoteV2?.close();
+    localV2Channel?.close();
     localChannel?.close();
     peer.close();
   }
@@ -167,6 +193,12 @@ export async function connectRemotePeer({
   if (role === "browser") {
     localChannel = peer.createDataChannel("send-to-pc-file-v1", { ordered: true });
     attach(localChannel);
+    if (enableV2) {
+      localV2Channel = peer.createDataChannel(
+        "send-to-pc-file-v2", { ordered: true }
+      );
+      attachV2(localV2Channel);
+    }
     const offer = await peer.createOffer();
     await peer.setLocalDescription(offer);
     const local = peer.localDescription.toJSON();
@@ -179,6 +211,14 @@ export async function connectRemotePeer({
     peer, close,
     get authenticated() { return remoteDtlsVerified && !closed; },
     get protocol() { return remoteDtlsVerified && !closed ? remoteProtocol : null; },
+    get streaming() { return remoteDtlsVerified && !closed ? remoteV2 : null; },
+    async sendFileV2(file, options = {}) {
+      if (!remoteDtlsVerified || closed ||
+          !remoteV2 || remoteV2.channel.readyState !== "open") {
+        throw new Error("v2_datachannel_not_ready");
+      }
+      return remoteV2.sendFile(file, options);
+    },
     async sendFile(file) {
       if (!remoteDtlsVerified || closed ||
           !remoteProtocol || remoteProtocol.channel.readyState !== "open") {
