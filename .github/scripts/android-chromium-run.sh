@@ -42,6 +42,18 @@ if ! grep -Fxq 'OK (3 tests)' <<< "$qr_test_output"; then
 fi
 echo "PASS: Android QR-bound DTLS HMAC compatibility and tamper rejection (3 tests)"
 
+# Verify the shared 8-GiB file limit, private durable checkpoint semantics
+# and SHA-256 integrity without allocating enormous files on the emulator.
+journal_test_output="$(adb shell am instrument -w \
+  -e class com.riccardopinato.inviaalpc.transfer.RemoteV2JournalInstrumentedTest \
+  com.riccardopinato.inviaalpc.test/androidx.test.runner.AndroidJUnitRunner)"
+if ! grep -Fxq 'OK (3 tests)' <<< "$journal_test_output"; then
+  echo "::error::Android v2 checkpoint and integrity test suite failed"
+  printf '%s\n' "$journal_test_output" | tail -n 40
+  exit 1
+fi
+echo "PASS: Android v2 resumable disk journal + SHA256 negative tests (3 tests)"
+
 # The optional TURN path is temporary, local to this CI runner and
 # relay-only on both peers. No public/provider TURN service is configured.
 if [[ "${CI_USE_LOCAL_TURN:-0}" == "1" ]]; then
