@@ -1,0 +1,65 @@
+name: Mark superseded crashing experimental APK as broken
+
+on:
+  push:
+    branches:
+      - "distribution/remote-lab-room-r8-fixed-preview"
+    paths:
+      - ".github/workflows/mark-broken-remote-lab-prerelease.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  mark-broken:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Confirm fixed release already exists and verify its binary
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view remote-lab-arm64-r8-room-fixed-2026-12-07-preview \
+            -R riccardopinato/Send-to-pc --json assets \
+            --jq '.assets[] | select(.name=="SendToPC-RemoteLab-13.67MB-R8RoomFixed-DEBUG.apk") | select(.size==13669414) | select(.digest=="sha256:df9d06aaf72186d2b55ea4653fee11c344cb7296e128170d33b6b6c12113cace") | .name' \
+            | grep -Fx 'SendToPC-RemoteLab-13.67MB-R8RoomFixed-DEBUG.apk'
+
+      - name: Mark old prerelease as broken without deleting audit assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          OLD=remote-lab-arm64-ultracompact-2026-12-07-preview
+          if gh release view "$OLD" -R riccardopinato/Send-to-pc --json body --jq .body \
+              | grep -Fq 'KNOWN BROKEN — startup crash'; then
+            echo "Old prerelease already prominently marked broken."
+            exit 0
+          fi
+          {
+            echo '## KNOWN BROKEN — startup crash'
+            echo
+            echo '**DO NOT INSTALL THE APK ATTACHED TO THIS OLD PREVIEW.**'
+            echo 'This exact 13.66 MB artifact consistently crashes at app launch.'
+            echo 'Verified cause: R8 removes the Room-generated WorkDatabase_Impl before WorkManager initialization.'
+            echo
+            echo '**USE THE REPLACEMENT THAT PASSED ACTUAL ANDROID STARTUP TESTS:**'
+            echo 'https://github.com/riccardopinato/Send-to-pc/releases/tag/remote-lab-arm64-r8-room-fixed-2026-12-07-preview'
+            echo
+            echo 'Old binary is retained below solely for audit/debug provenance; it is not operational.'
+            echo
+            echo '---'
+            echo
+            gh release view "$OLD" -R riccardopinato/Send-to-pc --json body --jq .body
+          } > updated-notes.md
+          gh release edit "$OLD" -R riccardopinato/Send-to-pc \
+            --title "BROKEN — DO NOT INSTALL — superseded Remote Lab 13.66MB" \
+            --notes-file updated-notes.md
+
+      - name: Verify the warning is public
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view remote-lab-arm64-ultracompact-2026-12-07-preview \
+            -R riccardopinato/Send-to-pc --json name,body \
+            --jq '{name,warning:(.body | startswith("## KNOWN BROKEN"))}'
