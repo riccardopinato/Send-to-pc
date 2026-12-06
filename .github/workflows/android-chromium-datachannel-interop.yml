@@ -1,0 +1,128 @@
+name: Android emulator to real Chromium WebRTC interop
+
+on:
+  pull_request:
+    branches:
+      - "feat/android-webrtc-datachannel-staging"
+      - "test/android-chromium-datachannel-interop"
+  push:
+    branches:
+      - "feat/remote-qr-dtls-binding-android"
+    paths:
+      - "app/**"
+      - ".github/workflows/android-chromium-datachannel-interop.yml"
+      - ".github/scripts/android-chromium-run.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-chromium-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Checkout Android staging source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Checkout exact tested browser staging peer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: riccardopinato/Send-to-pc
+          ref: 30effc5829c83c3fbc9ab1ffeb9cb31e65da50d3
+          path: remote-browser-src
+          persist-credentials: false
+
+      - name: Verify fixed browser source provenance
+        shell: bash
+        run: test "$(git -C remote-browser-src rev-parse HEAD)" = "30effc5829c83c3fbc9ab1ffeb9cb31e65da50d3"
+
+      - name: Java 17
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+
+      - name: Install Android 36 toolchain
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+
+      - name: Gradle
+        uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+
+      - name: Compile real Android RTCDataChannel and interop test
+        run: ./gradlew assembleDebugAndroidTest --stacktrace
+
+      - name: Node 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Install browser staging dependencies
+        working-directory: remote-browser-src/pairing-service
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund
+          npm install --no-save --ignore-scripts --no-audit --no-fund playwright@1.65.2
+          npx playwright install --with-deps chromium
+
+      - name: Install ephemeral private TURN for emulator-to-browser relay proof
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends coturn
+          sudo systemctl stop coturn 2>/dev/null || true
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Real Android emulator ↔ Chromium WebRTC file transfer
+        env:
+          CI_USE_LOCAL_TURN: "1"
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 33
+          target: google_apis
+          arch: x86_64
+          profile: pixel_4
+          emulator-boot-timeout: 600
+          disable-animations: true
+          script: bash .github/scripts/android-chromium-run.sh
+
+      - name: Capture provenance and test report
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p build/android-chromium-evidence
+          {
+            echo "android_source_sha=$(git rev-parse HEAD)"
+            echo "browser_source_sha=$(git -C remote-browser-src rev-parse HEAD)"
+            echo "emulator_api=33"
+            echo "network=local_github_runner_and_emulator"
+            echo "physical_phone=NOT_TESTED"
+            echo "two_separate_Internet_networks=NOT_TESTED"
+            echo "public_STUN_TURN=NOT_DEPLOYED"
+            echo "ci_qr_dtls_binding=HMAC_SHA256_SDP_PRE_VERIFY"
+            echo "ci_qr_physical_scan=NOT_TESTED_IN_SIMULATION"
+            echo "ci_local_turn=EPHEMERAL_PRIVATE_RELAY_ONLY"
+            echo "ci_ice_transport_policy=RELAY"
+            echo "production_APK=UNCHANGED"
+          } > build/android-chromium-evidence/PROVENANCE.txt
+
+      - name: Upload provenance
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-chromium-interop-${{ github.sha }}
+          path: build/android-chromium-evidence/
+          retention-days: 14
