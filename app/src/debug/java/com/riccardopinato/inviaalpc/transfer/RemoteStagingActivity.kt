@@ -203,7 +203,13 @@ class RemoteStagingActivity : ComponentActivity() {
                 }
             },
             iceServers = emptyList<PeerConnection.IceServer>(),
-            qrBinding = qr.binding
+            qrBinding = qr.binding,
+            onFileV2 = { name, file, _ ->
+                runOnUiThread {
+                    screenStatus = "File v2 autenticato e verificato: " +
+                        name.take(90) + " (" + file.length() + " byte, archivio privato)."
+                }
+            }
         )
         peer = rtc
         signalJob = lifecycleScope.launch(Dispatchers.IO) {
