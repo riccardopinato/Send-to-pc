@@ -2,5 +2,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Localhost HTTP is permitted ONLY in debug instrumentation, behind adb
          reverse. The production/release manifest remains HTTPS-only. -->
-    <application android:usesCleartextTraffic="true"/>
+    <uses-permission android:name="android.permission.CAMERA" />
+    <application android:usesCleartextTraffic="true">
+        <!-- Only on debug APKs; the release APK cannot discover or launch this activity. -->
+        <activity
+            android:name=".transfer.RemoteStagingActivity"
+            android:exported="false"
+            android:label="Send to PC — Remote Lab" />
+    </application>
 </manifest>
