@@ -1,0 +1,139 @@
+name: Remote Lab ARM64 native and DEX compression experiment
+
+on:
+  push:
+    branches:
+      - "experiment/remote-lab-native-and-dex-packaging"
+    paths:
+      - "app/**"
+      - ".github/workflows/remote-lab-packaging-compression.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: remote-lab-compression-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare-apk:
+    name: Compare legacy native and DEX APK packaging
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Java 17
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+
+      - name: Install Android 36 SDK
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+
+      - name: Gradle
+        uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+
+      - name: Build ARM64 debug with compressed native WebRTC only
+        run: |
+          ./gradlew :app:assembleDebug \
+            -PremoteLabCompactArm64=true \
+            -PremoteLabCompressNative=true --stacktrace
+          mkdir -p build/size-lab
+          cp app/build/outputs/apk/debug/app-debug.apk build/size-lab/remote-lab-native-only.apk
+
+      - name: Build ARM64 debug with compressed native and DEX
+        run: |
+          ./gradlew :app:assembleDebug \
+            -PremoteLabCompactArm64=true \
+            -PremoteLabCompressNative=true \
+            -PremoteLabCompressDex=true --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk build/size-lab/remote-lab-native-and-dex.apk
+
+      - name: Inspect exact APK compression and compare bytes
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, json, os, zipfile
+
+          previous=28473182
+          reports=[]
+          cases=[
+            ("native_only","build/size-lab/remote-lab-native-only.apk",False),
+            ("native_and_dex","build/size-lab/remote-lab-native-and-dex.apk",True)
+          ]
+          for name,filename,want_compressed_dex in cases:
+            path=Path(filename)
+            assert path.is_file(), filename
+            with zipfile.ZipFile(path) as z:
+              members=z.infolist()
+              so=[i for i in members if i.filename.endswith(".so")]
+              dex=[i for i in members if i.filename.endswith(".dex")]
+              abis=sorted({i.filename.split("/")[1] for i in so})
+              assert abis==["arm64-v8a"], f"Wrong ABI: {abis}"
+              assert any(i.filename.endswith("libjingle_peerconnection_so.so") for i in so), "WebRTC absent"
+              assert len(dex)>=1, "DEX missing"
+              assert all(i.compress_type==zipfile.ZIP_DEFLATED for i in so), "Native libs not ZIP compressed"
+              assert all(i.compress_type==(zipfile.ZIP_DEFLATED if want_compressed_dex else zipfile.ZIP_STORED) for i in dex), "Unexpected DEX compression"
+              native_size=sum(i.file_size for i in so)
+              dex_size=sum(i.file_size for i in dex)
+              native_in_zip=sum(i.compress_size for i in so)
+              dex_in_zip=sum(i.compress_size for i in dex)
+            size=path.stat().st_size
+            assert size<previous, f"Size did not shrink from baseline: {size}"
+            digest=hashlib.sha256(path.read_bytes()).hexdigest()
+            reports.append({
+              "variant":name,"apk_bytes":size,"apk_mb":round(size/1e6,2),
+              "apk_mib":round(size/(1024*1024),2),
+              "reduction_percent_vs_compact":round((1-size/previous)*100,2),
+              "native_uncompressed_bytes":native_size,
+              "native_compressed_bytes":native_in_zip,
+              "dex_uncompressed_bytes":dex_size,
+              "dex_compressed_bytes":dex_in_zip,
+              "abi":abis,
+              "sha256":digest,
+              "compressed_dex":want_compressed_dex
+            })
+          assert reports[1]["apk_bytes"]<reports[0]["apk_bytes"], "Compressing DEX did not improve download size"
+          result={
+            "source_sha":os.environ["SOURCE_SHA"],
+            "previous_arm64_minified_apk_bytes":previous,
+            "experiments":reports,
+            "physical_arm64_startup":"NOT_TESTED",
+            "install_disk_usage":"NOT_MEASURED",
+            "real_phone_camera_webrtc":"NOT_TESTED",
+            "production_apk":"UNCHANGED",
+            "note":"Compressed native and DEX increase extraction and may change startup/storage; measure on physical arm64 before adoption."
+          }
+          Path("build/size-lab/size-report.json").write_text(json.dumps(result,indent=2))
+          print(json.dumps(result,indent=2))
+          PY
+
+      - name: Verify debug APK signing and read compatibility
+        shell: bash
+        run: |
+          SIGNER="${ANDROID_HOME}/build-tools/36.0.0/apksigner"
+          test -x "$SIGNER"
+          for file in build/size-lab/*.apk; do
+            "$SIGNER" verify --verbose "$file" | grep 'Verified using v2 scheme'
+          done
+
+      - name: Upload both test APKs and exact-byte report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: remote-lab-zip-compression-${{ github.sha }}
+          path: build/size-lab/
+          if-no-files-found: error
+          retention-days: 7

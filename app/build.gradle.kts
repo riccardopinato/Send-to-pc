@@ -2,6 +2,15 @@
 // debug/QA/slim/release builds remain byte-for-byte configured as before.
 val remoteLabCompactArm64 =
     providers.gradleProperty("remoteLabCompactArm64").orNull == "true"
+// APK-only size experiment: compress WebRTC native .so and optionally DEX.
+// Preserve default mmap-friendly storage on every normal app build.
+val remoteLabCompressNative =
+    providers.gradleProperty("remoteLabCompressNative").orNull == "true"
+val remoteLabCompressDex =
+    providers.gradleProperty("remoteLabCompressDex").orNull == "true"
+require(remoteLabCompactArm64 || !(remoteLabCompressNative || remoteLabCompressDex)) {
+    "Native/DEX compression is only allowed in the compact ARM64 DEBUG experiment"
+}
 
 val pcQrPairingOrigin = providers.environmentVariable("PC_QR_PAIRING_ORIGIN").orNull.orEmpty().trimEnd('/')
 require(pcQrPairingOrigin.isEmpty() ||
@@ -211,6 +220,16 @@ android {
     }
 
     packaging {
+        if (remoteLabCompressNative) {
+            // extractNativeLibs=true; .so is deflated in the APK and extracted
+            // on install. Reduces download bytes but NOT necessarily disk use.
+            jniLibs.useLegacyPackaging = true
+        }
+        if (remoteLabCompressDex) {
+            // Disables direct-in-APK mmap for DEX, potentially increasing
+            // install/start cost. This must remain experimental until measured.
+            dex.useLegacyPackaging = true
+        }
         resources.excludes += setOf(
             "/META-INF/AL2.0",
             "/META-INF/LGPL2.1",
