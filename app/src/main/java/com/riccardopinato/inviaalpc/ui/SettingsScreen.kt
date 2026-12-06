@@ -1,5 +1,6 @@
 package com.riccardopinato.inviaalpc.ui
 
+import android.content.Intent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -11,6 +12,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -32,6 +34,7 @@ internal fun SettingsScreen(
     onThemeChange: (AppThemeMode) -> Unit,
     onPrivacyChoices: () -> Unit
 ) {
+    val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     var showDataNotice by remember { mutableStateOf(false) }
     var showSupportFallback by remember { mutableStateOf(false) }
@@ -426,6 +429,31 @@ internal fun SettingsScreen(
                             .onFailure { showSupportFallback = true }
                     }) {
                         Text(tr("legal_support"))
+                    }
+                }
+            }
+        }
+
+        if (BuildConfig.DEBUG) {
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Remote Lab · DEBUG",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold)
+                        Text(
+                            "Scansione QR, identità DTLS e WebRTC tramite " +
+                                "adb reverse. Non è un servizio Internet pubblico.",
+                            style = MaterialTheme.typography.bodySmall)
+                        Button(onClick = {
+                            context.startActivity(
+                                Intent().setClassName(
+                                    context,
+                                    "com.riccardopinato.inviaalpc.transfer.RemoteStagingActivity"
+                                )
+                            )
+                        }) { Text("Apri laboratorio remoto") }
                     }
                 }
             }
