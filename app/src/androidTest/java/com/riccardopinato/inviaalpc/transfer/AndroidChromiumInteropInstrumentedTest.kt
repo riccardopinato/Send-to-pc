@@ -18,6 +18,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.webrtc.PeerConnection
 import java.security.MessageDigest
+import android.net.Uri
+import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicReference
 
@@ -122,6 +124,23 @@ class AndroidChromiumInteropInstrumentedTest {
             }
             val expectedV2 = ByteArray(262183) { i -> ((i * 29 + 11) and 255).toByte() }
             assertArrayEquals(expectedV2, inboundV2)
+
+            val nativeV2Bytes = ByteArray(327935) { i ->
+                ((i * 13 + 19) and 255).toByte()
+            }
+            val localFile = File(
+                InstrumentationRegistry.getInstrumentation().targetContext.cacheDir,
+                "interop-native-v2.bin"
+            )
+            try {
+                localFile.writeBytes(nativeV2Bytes)
+                val outboundV2 = peer.prepareFileV2(Uri.fromFile(localFile))
+                assertEquals(nativeV2Bytes.size.toLong(), outboundV2.size)
+                val sentV2Hash = peer.sendFileV2(outboundV2)
+                assertEquals(sha256(nativeV2Bytes), sentV2Hash)
+            } finally {
+                localFile.delete()
+            }
             assertTrue("Unexpected signaling or native errors: $errors", errors.isEmpty())
         } finally {
             peer.close()
