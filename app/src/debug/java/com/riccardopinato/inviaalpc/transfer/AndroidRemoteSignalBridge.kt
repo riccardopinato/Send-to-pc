@@ -65,6 +65,11 @@ class AndroidRemoteSignalBridge(
         Batch(payload.getLong("nextCursor"), list)
     }
 
+    suspend fun closeSession(): Unit = withContext(Dispatchers.IO) {
+        val response = request(base, "DELETE", null)
+        check(response.getInt("status") == 200) { "Session revocation failed" }
+    }
+
     private fun request(url: String, method: String, body: String?): JSONObject {
         val connection = URL(url).openConnection() as HttpURLConnection
         try {
