@@ -1,3 +1,8 @@
+val pcQrPairingOrigin = providers.environmentVariable("PC_QR_PAIRING_ORIGIN").orNull.orEmpty().trimEnd('/')
+require(pcQrPairingOrigin.isEmpty() ||
+    Regex("^https://[A-Za-z0-9][A-Za-z0-9.-]*(?::[0-9]{2,5})?$").matches(pcQrPairingOrigin)) {
+    "PC_QR_PAIRING_ORIGIN must be an explicit, safe HTTPS authority"
+}
 val releaseKeystorePath = providers.environmentVariable("ANDROID_KEYSTORE_PATH").orNull
 val releaseKeystorePassword = providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD").orNull
 val releaseKeyAlias = providers.environmentVariable("ANDROID_KEY_ALIAS").orNull
@@ -40,6 +45,7 @@ android {
         targetSdk = 36
         versionCode = 36
         versionName = "1.27.3"
+        buildConfigField("String", "PC_QR_PAIRING_ORIGIN", "\"$pcQrPairingOrigin\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
 
@@ -216,6 +222,10 @@ dependencies {
     implementation("androidx.compose.material3:material3")
 
 
+    // QR camera scanning is used for confirmed, HTTPS-pinned PC-first pairing.
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    // WebRTC binary remains restricted to debug/staging, never slim/release.
+    debugImplementation("io.github.webrtc-sdk:android:150.7871.09")
     implementation("com.google.zxing:core:3.5.4")
 
     implementation("com.google.android.libraries.ads.mobile.sdk:ads-mobile-sdk:1.5.0")
@@ -223,4 +233,6 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
 }
