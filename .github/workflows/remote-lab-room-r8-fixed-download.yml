@@ -1,0 +1,100 @@
+name: Publish fixed Remote Lab startup-safe ARM64 APK direct download
+
+on:
+  push:
+    branches:
+      - "distribution/remote-lab-room-r8-fixed-preview"
+    paths:
+      - ".github/workflows/remote-lab-room-r8-fixed-download.yml"
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: release-remote-lab-room-r8-preview-once
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Verify actual R8 compressed startup regression CI is green
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for run_id in 47717280696 47717700127; do
+            result="$(gh run view "$run_id" --repo riccardopinato/Send-to-pc --json conclusion --jq .conclusion)"
+            echo "Android startup run $run_id: $result"
+            test "$result" = "success"
+          done
+
+      - name: Download exact validated ARM64 APK (not a rebuild)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p assets
+          gh run download 47717350117 \
+            --repo riccardopinato/Send-to-pc \
+            --name remote-lab-arm64-r8-room-fixed-8d80ba57b25d477f9bd9dfac821c308e4793af02 \
+            --dir assets
+          test "$(stat -c '%s' assets/SendToPC-RemoteLab-ARM64-R8-RoomFixed-debug.apk)" = "13669414"
+          echo "df9d06aaf72186d2b55ea4653fee11c344cb7296e128170d33b6b6c12113cace  assets/SendToPC-RemoteLab-ARM64-R8-RoomFixed-debug.apk" | sha256sum --check
+          cp assets/SendToPC-RemoteLab-ARM64-R8-RoomFixed-debug.apk SendToPC-RemoteLab-13.67MB-R8RoomFixed-DEBUG.apk
+          sha256sum SendToPC-RemoteLab-13.67MB-R8RoomFixed-DEBUG.apk > APK-SHA256.txt
+
+      - name: Publish corrected (and explicitly nonproduction) prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'NOTES'
+          ## FIXED crash-on-startup — experimental Remote Lab ONLY
+
+          The 13.66 MB preview released earlier **is broken** and should not be installed.
+          This replacement is an ARM64 Android **DEBUG** build, 13,669,414 bytes (13.67 MB),
+          from exact source `8d80ba57b25d477f9bd9dfac821c308e4793af02`.
+
+          **R8 root cause:** it stripped/renamed AndroidX Room's
+          `androidx.work.impl.WorkDatabase_Impl` used reflectively by
+          `androidx.work.impl.WorkDatabase`. WorkManager's ContentProvider
+          crashed before `Application.onCreate`.
+          The fix preserves this precise generated Room database class.
+
+          ### Demonstrated startup evidence
+          - Original R8 variants FAIL, unminified control PASS: https://github.com/riccardopinato/Send-to-pc/actions/runs/47716221967
+          - Same original user ARM64 APK fails under API35 ARM translation: https://github.com/riccardopinato/Send-to-pc/actions/runs/47717427415
+          - Fixed compressed R8 debug APK startup **PASS** on API33 x86_64: https://github.com/riccardopinato/Send-to-pc/actions/runs/47717280696
+          - Exact corrected ARM64 APK startup **PASS** on API35 x86_64 emulator with ARM native bridge: https://github.com/riccardopinato/Send-to-pc/actions/runs/47717700127
+          - Fixed ARM64 binary + signature and ABI SHA verification: https://github.com/riccardopinato/Send-to-pc/actions/runs/47717350117
+
+          SHA-256 `df9d06aaf72186d2b55ea4653fee11c344cb7296e128170d33b6b6c12113cace`.
+
+          ### Important
+          - This is NOT a Play-signed release, not a fully validated app for production, not a publicly deployed WAN service.
+          - Only app startup was tested after the fix; QR/camera/WebRTC transfers still need physical ARM64 QA, with localhost pairing-service and ADB reverse for staging.
+          - GitHub Actions DEBUG signing keys may vary between runs: installing over a previously installed DEBUG APK may be rejected due to signature mismatch. Do not remove any app with important local data without a backup.
+          - Neither the original Play release nor `main` was changed.
+          NOTES
+          if gh release view "remote-lab-arm64-r8-room-fixed-2026-12-07-preview" --repo riccardopinato/Send-to-pc >/dev/null 2>&1; then
+            echo "Prerelease tag already exists; no asset overwrite"
+            exit 0
+          fi
+          gh release create "remote-lab-arm64-r8-room-fixed-2026-12-07-preview" \
+            --repo riccardopinato/Send-to-pc \
+            --target "8d80ba57b25d477f9bd9dfac821c308e4793af02" \
+            --title "FIXED PREVIEW LAB — Send to PC Android ARM64 13.67 MB" \
+            --prerelease --latest=false \
+            --notes-file notes.md \
+            SendToPC-RemoteLab-13.67MB-R8RoomFixed-DEBUG.apk APK-SHA256.txt
+
+      - name: Verify published release asset and cryptographic digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "remote-lab-arm64-r8-room-fixed-2026-12-07-preview" --repo riccardopinato/Send-to-pc \
+            --json url,isPrerelease,assets \
+            --jq '{url,isPrerelease,assets:[.assets[]|{name,size,digest}]}'
