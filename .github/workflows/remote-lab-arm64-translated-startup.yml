@@ -1,0 +1,101 @@
+name: Reproduce original ARM64 13MB app startup on API 35 native bridge
+
+on:
+  push:
+    branches:
+      - "test/remote-lab-original-arm64-startup-api35"
+    paths:
+      - ".github/workflows/remote-lab-arm64-translated-startup.yml"
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: original-arm64-api35-startup
+  cancel-in-progress: true
+
+jobs:
+  arm64-translated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Java
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+
+      - name: Download exact 13.66MB original release artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p build/arm64-api35
+          gh run download 47710035940 \
+            --repo riccardopinato/Send-to-pc \
+            --name remote-lab-zip-compression-fe37dc4cf37257f6ff9acc2e088364a52017af50 \
+            --dir build/arm64-api35
+          APK=build/arm64-api35/remote-lab-native-and-dex.apk
+          test -s "$APK"
+          printf '%s  %s\n' "d85a220cfa6b057aa33fecbc7e020d49cc9eb6c3254c6981af18f612e77fad8a" "$APK" | sha256sum --check
+          test "$(stat -c '%s' "$APK")" = 13657554
+
+      - name: Enable x86-host KVM for Android emulator API35 with ARM translation
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Boot API 35 emulator and install the EXACT user-reported ARM64 APK
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          emulator-boot-timeout: 600
+          disable-animations: true
+          emulator-options: -no-snapshot-load -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
+          script: |
+            set -euo pipefail
+            ROOT=build/arm64-api35
+            APP=com.riccardopinato.inviaalpc
+            echo "API $(adb shell getprop ro.build.version.sdk)" | tee "$ROOT/DEVICE.txt"
+            echo "device abi $(adb shell getprop ro.product.cpu.abilist)" | tee -a "$ROOT/DEVICE.txt"
+            echo "native bridge $(adb shell getprop ro.dalvik.vm.native.bridge)" | tee -a "$ROOT/DEVICE.txt"
+            adb install "$ROOT/remote-lab-native-and-dex.apk" > "$ROOT/install.txt" 2>&1 || {
+              cat "$ROOT/install.txt"
+              echo "ARM64_TRANSLATION_UNAVAILABLE_OR_INSTALL_FAILED" > "$ROOT/outcome.txt"
+              exit 1
+            }
+            adb logcat -c
+            adb shell am start -W -n "$APP/.MainActivity" > "$ROOT/am-start.txt" 2>&1 || true
+            sleep 18
+            adb logcat -d -v threadtime -s AndroidRuntime:E > "$ROOT/AndroidRuntime.log" 2>&1 || true
+            adb shell run-as "$APP" cat shared_prefs/startup_crash_guard.xml > "$ROOT/crash-guard.xml" 2>&1 || true
+            adb shell screencap -p /sdcard/arm64-screen.png >/dev/null 2>&1 || true
+            adb pull /sdcard/arm64-screen.png "$ROOT/arm64-screen.png" >/dev/null 2>&1 || true
+            PID="$(adb shell pidof -s "$APP" 2>/dev/null | tr -d '\r' || true)"
+            if grep -Fq "Process: $APP" "$ROOT/AndroidRuntime.log" || [ -z "$PID" ]; then
+              echo "EXACT_ARM64_APK_STARTUP_FAILED" | tee "$ROOT/outcome.txt"
+              grep -A 30 -B 4 "Process: $APP" "$ROOT/AndroidRuntime.log" | tail -n 60 || true
+              exit 1
+            fi
+            echo "EXACT_ARM64_APK_STARTUP_PASS_ON_API35_TRANSLATED_EMULATOR" | tee "$ROOT/outcome.txt"
+
+      - name: Upload exact user APK start diagnostic data
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: remote-lab-exact-arm64-api35-startup-${{ github.sha }}
+          path: build/arm64-api35/
+          retention-days: 7
