@@ -60,6 +60,12 @@ jobs:
           CI: "true"
         run: node test/browser-datachannel.playwright.mjs
 
+      - name: Test real Chromium v2 streaming + OPFS persisted resume offset
+        working-directory: pairing-service
+        env:
+          CI: "true"
+        run: node test/browser-streaming-v2.playwright.mjs
+
       - name: Record staging provenance
         if: always()
         shell: bash
@@ -67,8 +73,9 @@ jobs:
           mkdir -p build/remote-browser-evidence
           {
             echo "source_sha=$(git rev-parse HEAD)"
-            echo "scope=Chromium_two_local_browser_peers+Node_unit_tests"
+            echo "scope=Chromium_v1_auth_QR+Chromium_v2_OPFS+Node_unit_tests"
             echo "Android_native_adapter=NOT_TESTED_HERE"
+            echo "Android_v2_streaming=NOT_IMPLEMENTED"
             echo "physical_phone=NOT_TESTED"
             echo "different_Internet_networks=NOT_TESTED"
             echo "public_STUN_TURN=NOT_DEPLOYED"
