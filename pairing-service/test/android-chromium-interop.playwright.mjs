@@ -57,7 +57,7 @@ try {
     const { createRemoteQrPairing } = await import("/remote-dtls-qr.mjs");
     const pairing = createRemoteQrPairing(session, location.origin);
     window.interop = { incoming: null, reverseAck: null, v2Ack: null,
-      errors: [], states: [] };
+      incomingV2: null, errors: [], states: [] };
     const peer = await connectRemotePeer({
       role: "browser", session, iceServers, iceTransportPolicy,
       pairingKey: pairing.pairingKey, enableV2: true,
@@ -97,6 +97,16 @@ try {
             window.interop.errors.push(error.message);
           }
         }, 200);
+      },
+      onFileV2: async file => {
+        const bytes = new Uint8Array(await file.blob.arrayBuffer());
+        const expected = new Uint8Array(327935).map((_, i) => (i * 13 + 19) & 255);
+        if (file.name !== "interop-native-v2.bin" ||
+            bytes.length !== expected.length ||
+            bytes.some((b, i) => b !== expected[i])) {
+          throw new Error("Android-to-Chromium v2 payload mismatch");
+        }
+        window.interop.incomingV2 = { size: file.blob.size, sha256: file.sha256 };
       },
       onError: err => window.interop.errors.push(err.message)
     });
@@ -146,20 +156,24 @@ try {
   await page.waitForFunction(() =>
     window.interop?.incoming?.size === 98343 &&
     window.interop?.reverseAck?.size === 32791 &&
-    window.interop?.v2Ack?.size === 262183, null, { timeout: 10000 });
+    window.interop?.v2Ack?.size === 262183 &&
+    window.interop?.incomingV2?.size === 327935, null, { timeout: 15000 });
   const result = await page.evaluate(() => ({
     incoming: window.interop.incoming,
     ack: window.interop.reverseAck,
     ackV2: window.interop.v2Ack,
+    incomingV2: window.interop.incomingV2,
     errors: window.interop.errors
   }));
   assert.match(result.incoming.sha256, /^[a-f0-9]{64}$/);
   assert.match(result.ack.sha256, /^[a-f0-9]{64}$/);
   assert.match(result.ackV2.sha256, /^[a-f0-9]{64}$/);
+  assert.match(result.incomingV2.sha256, /^[a-f0-9]{64}$/);
   assert.deepEqual(result.errors, []);
   assert.deepEqual(jsErrors, []);
   console.log("PASS: Real Android emulator ↔ Chromium RTCDataChannel; 98,343 + 32,791 bytes, SHA256 and ACK.");
   console.log("PASS: Authenticated Chromium v2 streaming → Android native journal; 262,183 bytes, persistent chunks, SHA256 and final ACK.");
+  console.log("PASS: Authenticated Android native v2 streaming → real Chromium OPFS; 327,935 bytes, SHA256 and final ACK.");
   await page.evaluate(() => window.interop.peer.close());
   await page.close();
 } finally {
