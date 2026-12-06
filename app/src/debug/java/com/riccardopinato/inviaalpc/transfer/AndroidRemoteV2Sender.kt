@@ -57,6 +57,7 @@ class AndroidRemoteV2Sender(
     )
 
     @Volatile private var pending: Pending? = null
+    val hasPending: Boolean get() = pending != null
     @Volatile private var paused = false
     @Volatile private var disposed = false
 
@@ -108,7 +109,7 @@ class AndroidRemoteV2Sender(
                     "duplicate_v2_resume"
                 }
                 val offset = msg.getLong("offset")
-                require(offset in 0..state.size &&
+                require(offset >= 0L && offset <= state.size &&
                     (offset == state.size || offset % CHUNK_BYTES == 0L)) {
                     "invalid_v2_resume_offset"
                 }
