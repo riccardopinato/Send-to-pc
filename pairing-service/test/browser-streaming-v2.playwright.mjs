@@ -48,11 +48,14 @@ try {
         await doneIce(b);
         await a.setRemoteDescription(b.localDescription);
         const remoteChannel = await receiverChannel;
+        const protocolErrors = [];
         const sender = new RemoteFileProtocolV2(channel, {
-          store: { open: async () => { throw new Error("never receive on sender"); } }
+          store: { open: async () => { throw new Error("never receive on sender"); } },
+          onError: error => protocolErrors.push("sender:" + error.message)
         });
         const receiver = new RemoteFileProtocolV2(remoteChannel, {
-          store: storage, onFile: item => { received.push(item); }
+          store: storage, onFile: item => { received.push(item); },
+          onError: error => protocolErrors.push("receiver:" + error.message)
         });
         await new Promise((resolve, reject) => {
           const timeout = setTimeout(() => reject(new Error("channel_timeout")), 15000);
@@ -70,7 +73,10 @@ try {
           type: "application/octet-stream"
         });
         const sha256 = await hashBlobStreaming(file);
-        const ack = await sender.sendFile(file);
+        const ack = await sender.sendFile(file).catch(error => {
+          throw new Error("v2_send_failed:" + error.message +
+            ";protocolErrors=" + protocolErrors.join(","));
+        });
         if (ack.size !== file.size || ack.sha256 !== sha256 ||
             received.length !== 1 || received[0].blob.size !== file.size) {
           throw new Error("v2_opfs_ack_or_file_mismatch");
