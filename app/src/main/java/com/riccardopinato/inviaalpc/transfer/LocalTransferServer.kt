@@ -291,7 +291,7 @@ class LocalTransferServer(
                     sendJson(output, 401, """{"error":"authentication_required"}""")
                     return
                 }
-                sessionManager.updateStatus(TransferStatus.CONNECTED)
+                sessionManager.refreshAuthenticatedSession()
                 writeStatus(output, 204, "No Content")
                 securityHeaders(output)
                 writeHeader(output, "Content-Length", "0")
