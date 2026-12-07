@@ -1,0 +1,91 @@
+name: Remote Lab real Android startup regression gate
+
+on:
+  push:
+    branches:
+      - "fix/remote-lab-startup-regression-gate"
+    paths:
+      - "app/**"
+      - ".github/workflows/remote-lab-startup-regression.yml"
+      - ".github/scripts/remote-lab-startup-regression.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: remote-lab-startup-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  emulator-startup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    steps:
+      - name: Exact source checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Java 17
+        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+
+      - name: Install Android 36 SDK
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+
+      - name: Gradle
+        uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+
+      - name: Assemble exact 13MB packaging configuration with WorkDatabase R8 keep rule
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/remote-lab-startup/apks
+          for variant in native-and-dex; do
+            FLAGS=(-PremoteLabCompactArm64=true -PremoteLabSmokeX86Emulator=true)
+            if [ "$variant" = standard ]; then FLAGS=(); fi
+            if [ "$variant" = native-only ] || [ "$variant" = native-and-dex ]; then
+              FLAGS+=(-PremoteLabCompressNative=true)
+            fi
+            if [ "$variant" = native-and-dex ]; then
+              FLAGS+=(-PremoteLabCompressDex=true)
+            fi
+            echo "==== BUILD: $variant ===="
+            ./gradlew clean :app:assembleDebug "${FLAGS[@]}" --stacktrace
+            cp app/build/outputs/apk/debug/app-debug.apk "build/remote-lab-startup/apks/$variant.apk"
+            "${ANDROID_HOME}/build-tools/36.0.0/apksigner" verify --verbose "build/remote-lab-startup/apks/$variant.apk"
+          done
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Launch and observe exact compressed/R8 setup on actual Android emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 33
+          target: google_apis
+          arch: x86_64
+          profile: pixel_4
+          emulator-boot-timeout: 600
+          disable-animations: true
+          script: bash .github/scripts/remote-lab-startup-regression.sh
+
+      - name: Upload full crash triage and APK variant evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: remote-lab-startup-triage-${{ github.sha }}
+          path: |
+            build/remote-lab-startup/results/
+            build/remote-lab-startup/apks/
+          retention-days: 7

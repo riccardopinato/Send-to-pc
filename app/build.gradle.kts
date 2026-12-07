@@ -8,6 +8,13 @@ val remoteLabCompressNative =
     providers.gradleProperty("remoteLabCompressNative").orNull == "true"
 val remoteLabCompressDex =
     providers.gradleProperty("remoteLabCompressDex").orNull == "true"
+// CI-only substitution of an x86_64 emulator ABI for otherwise identical
+// compact R8/native/DEX packaging settings. Not for user APKs.
+val remoteLabSmokeX86Emulator =
+    providers.gradleProperty("remoteLabSmokeX86Emulator").orNull == "true"
+require(!remoteLabSmokeX86Emulator || remoteLabCompactArm64) {
+    "Emulator smoke ABI requires explicitly selected compact debug mode"
+}
 require(remoteLabCompactArm64 || !(remoteLabCompressNative || remoteLabCompressDex)) {
     "Native/DEX compression is only allowed in the compact ARM64 DEBUG experiment"
 }
@@ -57,8 +64,8 @@ android {
         applicationId = "com.riccardopinato.inviaalpc"
         minSdk = 29
         targetSdk = 36
-        versionCode = 36
-        versionName = "1.27.3"
+        versionCode = 48
+        versionName = "1.28.4"
         buildConfigField("String", "PC_QR_PAIRING_ORIGIN", "\"$pcQrPairingOrigin\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
@@ -126,7 +133,8 @@ android {
             isMinifyEnabled = remoteLabCompactArm64
             if (remoteLabCompactArm64) {
                 isShrinkResources = true
-                ndk.abiFilters += setOf("arm64-v8a")
+                ndk.abiFilters +=
+                    setOf(if (remoteLabSmokeX86Emulator) "x86_64" else "arm64-v8a")
                 proguardFiles(
                     getDefaultProguardFile("proguard-android-optimize.txt"),
                     "proguard-rules.pro"
