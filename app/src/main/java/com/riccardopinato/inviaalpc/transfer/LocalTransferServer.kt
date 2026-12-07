@@ -261,6 +261,44 @@ class LocalTransferServer(
         val path = request.path
 
         when {
+            // The token of the new session is disclosed only to a browser
+            // that proves it still holds a revocable trusted-PC credential.
+            request.method == "GET" && path == "/connect" -> {
+                val pair = trustedDeviceStore.validateAndRotate(
+                    cookieValue(request, TRUSTED_COOKIE).orEmpty()
+                )
+                if (pair == null) {
+                    sendJson(output, 401, """{"error":"trusted_device_not_found"}""")
+                    return
+                }
+                val sid = SessionSecurity.generateToken()
+                authenticatedSessions[sid] =
+                    System.currentTimeMillis() + AUTH_SESSION_MS
+                sessionManager.updateStatus(TransferStatus.CONNECTED)
+                writeStatus(output, 303, "See Other")
+                writeHeader(output, "Location", "/s/" + session.token)
+                writeHeader(output, "Set-Cookie", sessionCookie(sid))
+                writeHeader(output, "Set-Cookie", trustedCookie(pair.second))
+                securityHeaders(output)
+                writeHeader(output, "Content-Length", "0")
+                writeHeader(output, "Connection", "close")
+                endHeaders(output)
+            }
+
+            // Only an authenticated, active browser can extend the session.
+            request.method == "POST" && path == "/keepalive/" + session.token -> {
+                if (!isAuthenticated(request)) {
+                    sendJson(output, 401, """{"error":"authentication_required"}""")
+                    return
+                }
+                sessionManager.refreshAuthenticatedSession()
+                writeStatus(output, 204, "No Content")
+                securityHeaders(output)
+                writeHeader(output, "Content-Length", "0")
+                writeHeader(output, "Connection", "close")
+                endHeaders(output)
+            }
+
             request.method == "GET" && path == "/s/" + session.token -> {
                 if (isAuthenticated(request)) {
                     sessionManager.updateStatus(TransferStatus.CONNECTED)
@@ -1806,7 +1844,7 @@ function fmt(t,...v){let i=0;return t.replace(/%[ds]/g,()=>String(v[i++]));}
 <title>""" + htmlEscape(localized("app_name")) + """</title>
 <style>
 :root{--primary:#4f63f2;--primary-soft:#e9ecff;--secondary:#008c95;--secondary-soft:#d8f5f4;--text:#17181d;--muted:#6c7180;--surface:#fff;--surface-2:#f5f6fa;--bg:#f7f8fc;--line:#e2e5ed;--danger:#b3261e}
-*{box-sizing:border-box}body{margin:0;font-family:Inter,ui-sans-serif,system-ui,-apple-system,sans-serif;background:linear-gradient(180deg,#f0f2ff 0,#f7f8fc 240px);color:var(--text)}.page{width:min(960px,calc(100% - 28px));margin:34px auto 64px}.header{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:24px}.brand{display:flex;align-items:center;gap:12px;font-size:29px;font-weight:850;letter-spacing:-.035em}.brandMark{width:42px;height:42px;border-radius:14px;background:var(--primary);position:relative;box-shadow:0 10px 24px rgba(79,99,242,.22)}.brandMark:before{content:"";position:absolute;left:8px;top:10px;width:19px;height:13px;border:2px solid white;border-radius:2px}.brandMark:after{content:"";position:absolute;right:7px;bottom:8px;width:7px;height:15px;border:2px solid white;border-radius:2px}.local{padding:9px 14px;border-radius:999px;background:var(--secondary-soft);color:#176f72;font-size:13px;font-weight:780}.card{background:var(--surface);border:1px solid rgba(79,99,242,.06);border-radius:28px;padding:26px;margin-bottom:18px;box-shadow:0 14px 44px rgba(26,34,77,.07)}h2{margin:0 0 8px;font-size:22px;letter-spacing:-.02em}.muted{color:var(--muted);line-height:1.5}.file{display:flex;align-items:center;gap:14px;border-bottom:1px solid var(--line);padding:14px 0}.file:last-child{border-bottom:0}.fileInfo{min-width:0;flex:1}.fileName{font-weight:740;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.fileSize{font-size:13px;color:var(--muted);margin-top:3px}.download,.secondary{border:0;text-decoration:none;cursor:pointer;font-weight:760;border-radius:15px;padding:11px 16px}.download{background:var(--primary);color:white;box-shadow:0 8px 20px rgba(79,99,242,.18)}.secondary{background:var(--primary-soft);color:#25327e;margin-top:14px}.drop{border:2px dashed #b7bdd0;border-radius:24px;padding:44px 20px;text-align:center;cursor:pointer;transition:.15s;background:linear-gradient(180deg,#fbfbfe,#f7f8fc)}.drop:hover,.drop.active{border-color:var(--primary);background:var(--primary-soft)}.dropTitle{font-size:20px;font-weight:820}.dropSub{margin-top:6px;color:var(--muted)}input[type=file]{display:none}.progress{display:none;height:10px;border-radius:999px;overflow:hidden;margin-top:18px;background:#e7e9ef}.bar{height:100%;width:0;background:linear-gradient(90deg,var(--primary),#7282ff)}.status{margin-top:10px;color:var(--muted);font-size:14px}.queue{margin-top:16px;display:grid;gap:8px}.queueItem{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center;padding:12px 13px;border-radius:15px;background:var(--surface-2);border:1px solid var(--line)}.queueName{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.queueMeta{font-size:12px;color:var(--muted)}.queueOk{color:#19733f}.queueErr{color:var(--danger)}.queueActions{display:flex;gap:6px;align-items:center}.queueActions button{border:0;border-radius:10px;padding:7px 9px;font-size:12px;font-weight:750;cursor:pointer;background:#e9ecf4;color:#25282e}.queueActions button.cancel{background:#fff0ef;color:var(--danger)}.queueHash{font-family:ui-monospace,monospace;font-size:11px;color:var(--muted);overflow-wrap:anywhere}.contentCard{margin-top:18px;background:var(--surface-2);border:1px solid var(--line);border-radius:20px;padding:18px}.label{font-size:11px;font-weight:850;letter-spacing:.1em;color:var(--muted)}.sharedText{margin-top:10px;white-space:pre-wrap;line-height:1.5}.sharedLink{display:block;margin-top:10px;overflow-wrap:anywhere;color:var(--primary);font-weight:700}.sendGrid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:18px}.sendBox{background:var(--surface-2);border:1px solid var(--line);border-radius:20px;padding:16px}.sendBox textarea,.sendBox input{width:100%;margin-top:10px;border:1px solid var(--line);border-radius:13px;padding:11px 12px;font:inherit;color:var(--text);background:var(--surface);outline:none}.sendBox textarea{min-height:104px;resize:vertical}.sendBox textarea:focus,.sendBox input:focus{border-color:var(--primary)}.contentStatus{margin-top:12px;color:var(--muted);font-size:13px}.empty{color:var(--muted);padding:12px 0}.footer{text-align:center;color:#8b9099;font-size:13px;margin-top:28px}
+*{box-sizing:border-box}body{margin:0;font-family:Inter,ui-sans-serif,system-ui,-apple-system,sans-serif;background:linear-gradient(180deg,#f0f2ff 0,#f7f8fc 240px);color:var(--text)}.page{width:min(960px,calc(100% - 28px));margin:34px auto 64px}.header{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:24px}.brand{display:flex;align-items:center;gap:12px;font-size:29px;font-weight:850;letter-spacing:-.035em}.brandMark{width:42px;height:42px;border-radius:14px;background:var(--primary);position:relative;box-shadow:0 10px 24px rgba(79,99,242,.22)}.brandMark:before{content:"";position:absolute;left:8px;top:10px;width:19px;height:13px;border:2px solid white;border-radius:2px}.brandMark:after{content:"";position:absolute;right:7px;bottom:8px;width:7px;height:15px;border:2px solid white;border-radius:2px}.local{padding:9px 14px;border-radius:999px;background:var(--secondary-soft);color:#176f72;font-size:13px;font-weight:780}.card{background:var(--surface);border:1px solid rgba(79,99,242,.06);border-radius:28px;padding:26px;margin-bottom:18px;box-shadow:0 14px 44px rgba(26,34,77,.07)}h2{margin:0 0 8px;font-size:22px;letter-spacing:-.02em}.muted{color:var(--muted);line-height:1.5}.file{display:flex;align-items:center;gap:14px;border-bottom:1px solid var(--line);padding:14px 0}.file:last-child{border-bottom:0}.fileInfo{min-width:0;flex:1}.fileName{font-weight:740;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.fileSize{font-size:13px;color:var(--muted);margin-top:3px}.download,.secondary{border:0;text-decoration:none;cursor:pointer;font-weight:760;border-radius:15px;padding:11px 16px}.download{background:var(--primary);color:white;box-shadow:0 8px 20px rgba(79,99,242,.18)}.secondary{background:var(--primary-soft);color:#25327e;margin-top:14px}.drop{display:block;width:100%;min-width:0;border:2px dashed #b7bdd0;border-radius:24px;padding:44px 20px;text-align:center;cursor:pointer;transition:.15s;background:linear-gradient(180deg,#fbfbfe,#f7f8fc)}.drop:hover,.drop.active{border-color:var(--primary);background:var(--primary-soft)}.dropTitle{font-size:20px;font-weight:820}.dropSub{margin-top:6px;color:var(--muted)}input[type=file]{display:none}.progress{display:none;height:10px;border-radius:999px;overflow:hidden;margin-top:18px;background:#e7e9ef}.bar{height:100%;width:0;background:linear-gradient(90deg,var(--primary),#7282ff)}.status{margin-top:10px;color:var(--muted);font-size:14px}.queue{margin-top:16px;display:grid;gap:8px}.queueItem{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center;padding:12px 13px;border-radius:15px;background:var(--surface-2);border:1px solid var(--line)}.queueName{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.queueMeta{font-size:12px;color:var(--muted)}.queueOk{color:#19733f}.queueErr{color:var(--danger)}.queueActions{display:flex;gap:6px;align-items:center}.queueActions button{border:0;border-radius:10px;padding:7px 9px;font-size:12px;font-weight:750;cursor:pointer;background:#e9ecf4;color:#25282e}.queueActions button.cancel{background:#fff0ef;color:var(--danger)}.queueHash{font-family:ui-monospace,monospace;font-size:11px;color:var(--muted);overflow-wrap:anywhere}.contentCard{margin-top:18px;background:var(--surface-2);border:1px solid var(--line);border-radius:20px;padding:18px}.label{font-size:11px;font-weight:850;letter-spacing:.1em;color:var(--muted)}.sharedText{margin-top:10px;white-space:pre-wrap;line-height:1.5}.sharedLink{display:block;margin-top:10px;overflow-wrap:anywhere;color:var(--primary);font-weight:700}.sendGrid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:18px}.sendBox{background:var(--surface-2);border:1px solid var(--line);border-radius:20px;padding:16px}.sendBox textarea,.sendBox input{width:100%;margin-top:10px;border:1px solid var(--line);border-radius:13px;padding:11px 12px;font:inherit;color:var(--text);background:var(--surface);outline:none}.sendBox textarea{min-height:104px;resize:vertical}.sendBox textarea:focus,.sendBox input:focus{border-color:var(--primary)}.contentStatus{margin-top:12px;color:var(--muted);font-size:13px}.empty{color:var(--muted);padding:12px 0}.footer{text-align:center;color:#8b9099;font-size:13px;margin-top:28px}
 @media(max-width:600px){.header{align-items:flex-start;flex-direction:column}.file{align-items:flex-start}.download{padding:9px 11px}.queueItem{grid-template-columns:1fr}.queueActions{justify-content:flex-start}.sendGrid{grid-template-columns:1fr}}
 @media(prefers-color-scheme:dark){:root{--text:#e7e7ef;--muted:#b8bac5;--surface:#181920;--surface-2:#22242c;--bg:#111217;--line:#353844;--primary-soft:#29305f;--secondary-soft:#173c3f}.card{border-color:#262936}.secondary{color:#dfe2ff}.drop{background:#20222a}.queueActions button{background:#2c2f39;color:#e7e7ef}body{background:linear-gradient(180deg,#20254a 0,#111217 240px)}}
 </style>
@@ -2327,6 +2365,29 @@ async function trustThisPc(){
     trustStatus.textContent=I.trustFailed;
   }
 }
+// An open browser tab renews its authenticated session while both devices
+// are available. This does not substitute for a Windows background agent.
+async function maintainTrustedConnection(){
+  if(document.hidden)return;
+  try{
+    const reply=await fetch('/keepalive/""" + session.token + """',{
+      method:'POST',credentials:'same-origin',cache:'no-store'
+    });
+    if(reply.ok)return;
+  }catch(ignore){}
+  try{
+    const renewed=await fetch('/connect',{
+      method:'GET',credentials:'same-origin',cache:'no-store'
+    });
+    if(renewed.ok && renewed.url && new URL(renewed.url).pathname !== location.pathname){
+      location.replace(renewed.url);
+    }
+  }catch(ignore){}
+}
+setInterval(maintainTrustedConnection,30000);
+document.addEventListener('visibilitychange',()=>{
+  if(!document.hidden)maintainTrustedConnection();
+});
 (function(){
   const name=localStorage.getItem('inviaalpc.trustedName');
   if(name){

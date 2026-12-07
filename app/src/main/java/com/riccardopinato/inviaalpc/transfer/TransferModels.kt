@@ -484,6 +484,20 @@ class TransferSessionManager(context: Context) {
         return value
     }
 
+    // A browser heartbeat extends its authenticated LAN session without
+    // overwriting TRANSFERRING or COMPLETED with a misleading CONNECTED state.
+    fun refreshAuthenticatedSession() {
+        val current = _session.value ?: return
+        val now = System.currentTimeMillis()
+        if (current.isExpired(now)) return
+        _session.value = current.copy(
+            expiresAtMillis = maxOf(
+                current.expiresAtMillis,
+                now + TransferLimits.SESSION_DURATION_MS
+            )
+        )
+    }
+
     fun updateStatus(status: TransferStatus) {
         val current = _session.value ?: return
         val now = System.currentTimeMillis()

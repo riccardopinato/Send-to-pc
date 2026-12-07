@@ -93,6 +93,8 @@ fun InviaAlPcApp(
     val context = LocalContext.current
     val activity =
         context as? Activity
+    var showTrustedPicker by remember { mutableStateOf(false) }
+    var preferredTrustedName by remember { mutableStateOf<String?>(null) }
 
     val filePicker =
         rememberLauncherForActivityResult(
@@ -140,6 +142,45 @@ fun InviaAlPcApp(
         } else {
             viewModel.startSendSession()
         }
+    }
+
+    if (showTrustedPicker) {
+        AlertDialog(
+            onDismissRequest = { showTrustedPicker = false },
+            title = { Text(tr("trusted_picker_title")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(tr("trusted_picker_note"))
+                    trustedDevices.forEach { device ->
+                        OutlinedButton(
+                            onClick = {
+                                preferredTrustedName = device.name
+                                showTrustedPicker = false
+                                startConnection()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            AppIcon(R.drawable.ic_devices, null, Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(device.name, maxLines = 1)
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            preferredTrustedName = null
+                            showTrustedPicker = false
+                            startConnection()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text(tr("trusted_new_pc")) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showTrustedPicker = false }) {
+                    Text(tr("cancel"))
+                }
+            }
+        )
     }
 
     LaunchedEffect(Unit) {
@@ -313,6 +354,8 @@ fun InviaAlPcApp(
                     operationSummary,
                 remainingSeconds =
                     uiState.remainingSeconds,
+                preferredTrustedName = preferredTrustedName,
+                hasTrustedDevices = trustedDevices.isNotEmpty(),
                 onOpenRecent =
                     viewModel::openHistoryEntry,
                 onStop =
@@ -401,7 +444,12 @@ fun InviaAlPcApp(
                                 onDismissError =
                                     viewModel::clearError,
                                 onStart = {
-                                    startConnection()
+                                    if (trustedDevices.isNotEmpty()) {
+                                        showTrustedPicker = true
+                                    } else {
+                                        preferredTrustedName = null
+                                        startConnection()
+                                    }
                                 }
                             )
                         }
@@ -785,6 +833,8 @@ private fun ActiveSessionScreen(
     history: List<TransferHistoryEntry>,
     operationSummary: TransferOperationSummary?,
     remainingSeconds: Long,
+    preferredTrustedName: String?,
+    hasTrustedDevices: Boolean,
     onOpenRecent: (TransferHistoryEntry) -> Unit,
     onStop: () -> Unit,
     onCompletedStop: () -> Unit
@@ -923,6 +973,42 @@ private fun ActiveSessionScreen(
             Spacer(Modifier.height(10.dp))
 
             SessionStatusChip(session.status)
+        }
+
+        if (preferredTrustedName != null) {
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            tr("trusted_selected", preferredTrustedName.orEmpty()),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            tr("trusted_wait_browser"),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        if (hasTrustedDevices) {
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(tr("trusted_stable_title"), fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(6.dp))
+                        Text(tr("trusted_stable_hint"))
+                        Spacer(Modifier.height(8.dp))
+                        SelectionContainer {
+                            Text(
+                                "https://" + session.localIp + ":" + session.port + "/connect",
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         if (BuildConfig.PC_QR_PAIRING_ORIGIN.startsWith("https://")) {
