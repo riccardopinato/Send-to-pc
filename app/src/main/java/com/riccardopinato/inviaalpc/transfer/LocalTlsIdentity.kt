@@ -11,6 +11,7 @@ import java.security.MessageDigest
 import java.security.Principal
 import java.security.PrivateKey
 import java.security.SecureRandom
+import java.security.spec.ECGenParameterSpec
 import java.security.cert.X509Certificate
 import java.util.Date
 import javax.net.ssl.SSLEngine
@@ -176,17 +177,14 @@ class LocalTlsIdentity {
                 KeyProperties.PURPOSE_SIGN or
                     KeyProperties.PURPOSE_VERIFY
             )
-                .setKeySize(2048)
+                // TLS server authentication uses ECDSA on P-256.
+                // This avoids Conscrypt's RSA/ECB/NoPadding private-key
+                // operation that AndroidKeyStore rejects for signing keys.
+                .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
                 .setDigests(
+                    KeyProperties.DIGEST_NONE,
                     KeyProperties.DIGEST_SHA256,
-                    KeyProperties.DIGEST_SHA384,
-                    KeyProperties.DIGEST_SHA512
-                )
-                .setSignaturePaddings(
-                    KeyProperties
-                        .SIGNATURE_PADDING_RSA_PKCS1,
-                    KeyProperties
-                        .SIGNATURE_PADDING_RSA_PSS
+                    KeyProperties.DIGEST_SHA384
                 )
                 .setCertificateSubject(
                     X500Principal(
@@ -216,7 +214,7 @@ class LocalTlsIdentity {
         KeyPairGenerator
             .getInstance(
                 KeyProperties
-                    .KEY_ALGORITHM_RSA,
+                    .KEY_ALGORITHM_EC,
                 ANDROID_KEYSTORE
             )
             .apply {
@@ -229,8 +227,10 @@ class LocalTlsIdentity {
         private const val ANDROID_KEYSTORE =
             "AndroidKeyStore"
 
+        // Do not delete the RSA v1/v2 keys: rollback remains possible.
+        // ECDSA v3 rotates the browser-visible TLS fingerprint.
         private const val KEY_ALIAS =
-            "send_to_pc_local_tls_v1"
+            "send_to_pc_local_tls_v3"
 
         private const val CERT_SUBJECT =
             "CN=Send to PC Local"
@@ -339,7 +339,7 @@ class LocalTlsIdentity {
         ): Boolean =
             keyType
                 ?.uppercase()
-                ?.contains("RSA")
+                ?.let { it.contains("EC") || it.contains("ECDSA") }
                 ?: true
     }
 }
