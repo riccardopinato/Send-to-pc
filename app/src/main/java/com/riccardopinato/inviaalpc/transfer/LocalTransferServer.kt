@@ -261,6 +261,44 @@ class LocalTransferServer(
         val path = request.path
 
         when {
+            // The token of the new session is disclosed only to a browser
+            // that proves it still holds a revocable trusted-PC credential.
+            request.method == "GET" && path == "/connect" -> {
+                val pair = trustedDeviceStore.validateAndRotate(
+                    cookieValue(request, TRUSTED_COOKIE).orEmpty()
+                )
+                if (pair == null) {
+                    sendJson(output, 401, """{"error":"trusted_device_not_found"}""")
+                    return
+                }
+                val sid = SessionSecurity.generateToken()
+                authenticatedSessions[sid] =
+                    System.currentTimeMillis() + AUTH_SESSION_MS
+                sessionManager.updateStatus(TransferStatus.CONNECTED)
+                writeStatus(output, 303, "See Other")
+                writeHeader(output, "Location", "/s/" + session.token)
+                writeHeader(output, "Set-Cookie", sessionCookie(sid))
+                writeHeader(output, "Set-Cookie", trustedCookie(pair.second))
+                securityHeaders(output)
+                writeHeader(output, "Content-Length", "0")
+                writeHeader(output, "Connection", "close")
+                endHeaders(output)
+            }
+
+            // Only an authenticated, active browser can extend the session.
+            request.method == "POST" && path == "/keepalive/" + session.token -> {
+                if (!isAuthenticated(request)) {
+                    sendJson(output, 401, """{"error":"authentication_required"}""")
+                    return
+                }
+                sessionManager.updateStatus(TransferStatus.CONNECTED)
+                writeStatus(output, 204, "No Content")
+                securityHeaders(output)
+                writeHeader(output, "Content-Length", "0")
+                writeHeader(output, "Connection", "close")
+                endHeaders(output)
+            }
+
             request.method == "GET" && path == "/s/" + session.token -> {
                 if (isAuthenticated(request)) {
                     sessionManager.updateStatus(TransferStatus.CONNECTED)
@@ -2327,6 +2365,29 @@ async function trustThisPc(){
     trustStatus.textContent=I.trustFailed;
   }
 }
+// An open browser tab renews its authenticated session while both devices
+// are available. This does not substitute for a Windows background agent.
+async function maintainTrustedConnection(){
+  if(document.hidden)return;
+  try{
+    const reply=await fetch('/keepalive/""" + session.token + """',{
+      method:'POST',credentials:'same-origin',cache:'no-store'
+    });
+    if(reply.ok)return;
+  }catch(ignore){}
+  try{
+    const renewed=await fetch('/connect',{
+      method:'GET',credentials:'same-origin',cache:'no-store'
+    });
+    if(renewed.ok && renewed.url && new URL(renewed.url).pathname !== location.pathname){
+      location.replace(renewed.url);
+    }
+  }catch(ignore){}
+}
+setInterval(maintainTrustedConnection,30000);
+document.addEventListener('visibilitychange',()=>{
+  if(!document.hidden)maintainTrustedConnection();
+});
 (function(){
   const name=localStorage.getItem('inviaalpc.trustedName');
   if(name){
