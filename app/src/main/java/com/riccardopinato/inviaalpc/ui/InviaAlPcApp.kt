@@ -980,7 +980,7 @@ private fun ActiveSessionScreen(
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text(
-                            tr("trusted_selected", preferredTrustedName),
+                            tr("trusted_selected", preferredTrustedName.orEmpty()),
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
