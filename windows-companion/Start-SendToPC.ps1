@@ -35,7 +35,7 @@ function Read-BoundedLine([System.IO.StreamReader]$source, [int]$limit) {
 $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Any, $Port)
 try {
     $listener.Start()
-    Write-Host "Send to PC companion listening on LAN TCP $Port"
+    Write-Host "Send to PC identity responder listening on LAN TCP $Port"
     Write-Host 'Signed identity and consent-gated browser handoff only. No file access. Ctrl+C to stop.'
     $nextBrowserRequestMillis = [long]0
     while ($true) {
@@ -59,51 +59,7 @@ try {
             }
             $status = '400 Bad Request'
             $body = '{"error":"invalid_request"}'
-            if (($line -match '^POST /v1/(challenge|open-browser) HTTP/1\.[01] -and
-                $headers['content-length'] -match '^\d+$' -and
-                [int]$headers['content-length'] -le 1024 -and [int]$headers['content-length'] -gt 0) {
-                $count = [int]$headers['content-length']
-                $chars = [char[]]::new($count)
-                $read = 0
-                while ($read -lt $count) {
-                    $n = $reader.Read($chars,$read,$count-$read)
-                    if ($n -le 0) { throw 'Disconnected' }
-                    $read += $n
-                }
-                $request = (-join $chars) | ConvertFrom-Json
-                if ($line -match '^POST /v1/open-browser HTTP/1\.[01]
-                    # Signed domain-separated challenge. Caller MUST verify against
-                    # the QR public key; the responder itself grants no authorization.
-                    $message = "sendtopc-windows-identity-v1`n$($identity.id)`n$nonce"
-                    $bytes = [System.Text.Encoding]::UTF8.GetBytes($message)
-                    $signature = $signer.SignData(
-                        $bytes, [System.Security.Cryptography.HashAlgorithmName]::SHA256,
-                        [System.Security.Cryptography.DSASignatureFormat]::Rfc3279DerSequence)
-                    $body = [ordered]@{
-                        type = 'sendtopc-windows-challenge'
-                        version = 1
-                        id = $identity.id
-                        nonce = $nonce
-                        signatureDer = [Convert]::ToBase64String($signature)
-                    } | ConvertTo-Json -Compress
-                    $status = '200 OK'
-                    }
-                }
-            }
-            $payload = [System.Text.Encoding]::UTF8.GetBytes($body)
-            $response = "HTTP/1.1 $status`r`nContent-Type: application/json; charset=utf-8`r`nContent-Length: $($payload.Length)`r`nCache-Control: no-store`r`nConnection: close`r`n`r`n"
-            $headerBytes = [System.Text.Encoding]::ASCII.GetBytes($response)
-            $stream.Write($headerBytes,0,$headerBytes.Length)
-            $stream.Write($payload,0,$payload.Length)
-        } catch { Write-Warning $_.Exception.Message }
-        finally { $client.Close() }
-    }
-} finally {
-    $listener.Stop()
-    if ($discoveryProcess -and -not $discoveryProcess.HasExited) { Stop-Process -Id $discoveryProcess.Id -Force }
-    $signer.Dispose()
-}
-) -and
+            if (($line -match '^POST /v1/(challenge|open-browser) HTTP/1\.[01]$') -and
                 $headers.ContainsKey('content-length') -and
                 $headers['content-length'] -match '^\d+$' -and
                 [int]$headers['content-length'] -le 1024 -and [int]$headers['content-length'] -gt 0) {
@@ -116,122 +72,14 @@ try {
                     $read += $n
                 }
                 $request = (-join $chars) | ConvertFrom-Json
-                $nonce = [string]$request.nonce
-                if ($nonce -cmatch '^[A-Za-z0-9_-]{32,128}$') {
-                    # Signed domain-separated challenge. Caller MUST verify against
-                    # the QR public key; the responder itself grants no authorization.
-                    $message = "sendtopc-windows-identity-v1`n$($identity.id)`n$nonce"
-                    $bytes = [System.Text.Encoding]::UTF8.GetBytes($message)
-                    $signature = $signer.SignData(
-                        $bytes, [System.Security.Cryptography.HashAlgorithmName]::SHA256,
-                        [System.Security.Cryptography.DSASignatureFormat]::Rfc3279DerSequence)
-                    $body = [ordered]@{
-                        type = 'sendtopc-windows-challenge'
-                        version = 1
-                        id = $identity.id
-                        nonce = $nonce
-                        signatureDer = [Convert]::ToBase64String($signature)
-                    } | ConvertTo-Json -Compress
-                    $status = '200 OK'
-                }
-            }
-            $payload = [System.Text.Encoding]::UTF8.GetBytes($body)
-            $response = "HTTP/1.1 $status`r`nContent-Type: application/json; charset=utf-8`r`nContent-Length: $($payload.Length)`r`nCache-Control: no-store`r`nConnection: close`r`n`r`n"
-            $headerBytes = [System.Text.Encoding]::ASCII.GetBytes($response)
-            $stream.Write($headerBytes,0,$headerBytes.Length)
-            $stream.Write($payload,0,$payload.Length)
-        } catch { Write-Warning $_.Exception.Message }
-        finally { $client.Close() }
-    }
-} finally {
-    $listener.Stop()
-    if ($discoveryProcess -and -not $discoveryProcess.HasExited) { Stop-Process -Id $discoveryProcess.Id -Force }
-    $signer.Dispose()
-}
-) {
-                    # A LAN peer cannot authorize access; only request a Windows
-                    # confirmation dialog. No bearer tokens or file contents.
+                if ($line -match '^POST /v1/open-browser HTTP/1\.[01]$') {
+                    # Opening a trusted browser still requires Windows consent.
+                    # Never accept arbitrary URLs, paths, tokens, or commands.
                     $phoneIp = [string]$request.phoneIp
                     $targetPort = 0
                     $portValid = [int]::TryParse([string]$request.port,[ref]$targetPort) -and
                         $targetPort -ge 1024 -and $targetPort -le 65535
-                    $ipValid = $phoneIp -cmatch '^(127\.0\.0\.1|10\.([0-9]{1,3}\.){2}[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3})
-                    # Signed domain-separated challenge. Caller MUST verify against
-                    # the QR public key; the responder itself grants no authorization.
-                    $message = "sendtopc-windows-identity-v1`n$($identity.id)`n$nonce"
-                    $bytes = [System.Text.Encoding]::UTF8.GetBytes($message)
-                    $signature = $signer.SignData(
-                        $bytes, [System.Security.Cryptography.HashAlgorithmName]::SHA256,
-                        [System.Security.Cryptography.DSASignatureFormat]::Rfc3279DerSequence)
-                    $body = [ordered]@{
-                        type = 'sendtopc-windows-challenge'
-                        version = 1
-                        id = $identity.id
-                        nonce = $nonce
-                        signatureDer = [Convert]::ToBase64String($signature)
-                    } | ConvertTo-Json -Compress
-                    $status = '200 OK'
-                }
-            }
-            $payload = [System.Text.Encoding]::UTF8.GetBytes($body)
-            $response = "HTTP/1.1 $status`r`nContent-Type: application/json; charset=utf-8`r`nContent-Length: $($payload.Length)`r`nCache-Control: no-store`r`nConnection: close`r`n`r`n"
-            $headerBytes = [System.Text.Encoding]::ASCII.GetBytes($response)
-            $stream.Write($headerBytes,0,$headerBytes.Length)
-            $stream.Write($payload,0,$payload.Length)
-        } catch { Write-Warning $_.Exception.Message }
-        finally { $client.Close() }
-    }
-} finally {
-    $listener.Stop()
-    if ($discoveryProcess -and -not $discoveryProcess.HasExited) { Stop-Process -Id $discoveryProcess.Id -Force }
-    $signer.Dispose()
-}
-) -and
-                $headers.ContainsKey('content-length') -and
-                $headers['content-length'] -match '^\d+$' -and
-                [int]$headers['content-length'] -le 1024 -and [int]$headers['content-length'] -gt 0) {
-                $count = [int]$headers['content-length']
-                $chars = [char[]]::new($count)
-                $read = 0
-                while ($read -lt $count) {
-                    $n = $reader.Read($chars,$read,$count-$read)
-                    if ($n -le 0) { throw 'Disconnected' }
-                    $read += $n
-                }
-                $request = (-join $chars) | ConvertFrom-Json
-                $nonce = [string]$request.nonce
-                if ($nonce -cmatch '^[A-Za-z0-9_-]{32,128}$') {
-                    # Signed domain-separated challenge. Caller MUST verify against
-                    # the QR public key; the responder itself grants no authorization.
-                    $message = "sendtopc-windows-identity-v1`n$($identity.id)`n$nonce"
-                    $bytes = [System.Text.Encoding]::UTF8.GetBytes($message)
-                    $signature = $signer.SignData(
-                        $bytes, [System.Security.Cryptography.HashAlgorithmName]::SHA256,
-                        [System.Security.Cryptography.DSASignatureFormat]::Rfc3279DerSequence)
-                    $body = [ordered]@{
-                        type = 'sendtopc-windows-challenge'
-                        version = 1
-                        id = $identity.id
-                        nonce = $nonce
-                        signatureDer = [Convert]::ToBase64String($signature)
-                    } | ConvertTo-Json -Compress
-                    $status = '200 OK'
-                }
-            }
-            $payload = [System.Text.Encoding]::UTF8.GetBytes($body)
-            $response = "HTTP/1.1 $status`r`nContent-Type: application/json; charset=utf-8`r`nContent-Length: $($payload.Length)`r`nCache-Control: no-store`r`nConnection: close`r`n`r`n"
-            $headerBytes = [System.Text.Encoding]::ASCII.GetBytes($response)
-            $stream.Write($headerBytes,0,$headerBytes.Length)
-            $stream.Write($payload,0,$payload.Length)
-        } catch { Write-Warning $_.Exception.Message }
-        finally { $client.Close() }
-    }
-} finally {
-    $listener.Stop()
-    if ($discoveryProcess -and -not $discoveryProcess.HasExited) { Stop-Process -Id $discoveryProcess.Id -Force }
-    $signer.Dispose()
-}
-
+                    $ipValid = $phoneIp -cmatch '^(127\.0\.0\.1|10\.([0-9]{1,3}\.){2}[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3})$'
                     $samePeer = $phoneIp -ceq $remoteIp
                     if ($ipValid -and $samePeer -and $portValid) {
                         $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
@@ -257,7 +105,7 @@ try {
                     }
                 } else {
                     $nonce = [string]$request.nonce
-                    if ($nonce -cmatch '^[A-Za-z0-9_-]{32,128}
+                    if ($nonce -cmatch '^[A-Za-z0-9_-]{32,128}$') {
                     # Signed domain-separated challenge. Caller MUST verify against
                     # the QR public key; the responder itself grants no authorization.
                     $message = "sendtopc-windows-identity-v1`n$($identity.id)`n$nonce"
@@ -273,127 +121,7 @@ try {
                         signatureDer = [Convert]::ToBase64String($signature)
                     } | ConvertTo-Json -Compress
                     $status = '200 OK'
-                }
-            }
-            $payload = [System.Text.Encoding]::UTF8.GetBytes($body)
-            $response = "HTTP/1.1 $status`r`nContent-Type: application/json; charset=utf-8`r`nContent-Length: $($payload.Length)`r`nCache-Control: no-store`r`nConnection: close`r`n`r`n"
-            $headerBytes = [System.Text.Encoding]::ASCII.GetBytes($response)
-            $stream.Write($headerBytes,0,$headerBytes.Length)
-            $stream.Write($payload,0,$payload.Length)
-        } catch { Write-Warning $_.Exception.Message }
-        finally { $client.Close() }
-    }
-} finally {
-    $listener.Stop()
-    if ($discoveryProcess -and -not $discoveryProcess.HasExited) { Stop-Process -Id $discoveryProcess.Id -Force }
-    $signer.Dispose()
-}
-) -and
-                $headers.ContainsKey('content-length') -and
-                $headers['content-length'] -match '^\d+$' -and
-                [int]$headers['content-length'] -le 1024 -and [int]$headers['content-length'] -gt 0) {
-                $count = [int]$headers['content-length']
-                $chars = [char[]]::new($count)
-                $read = 0
-                while ($read -lt $count) {
-                    $n = $reader.Read($chars,$read,$count-$read)
-                    if ($n -le 0) { throw 'Disconnected' }
-                    $read += $n
-                }
-                $request = (-join $chars) | ConvertFrom-Json
-                $nonce = [string]$request.nonce
-                if ($nonce -cmatch '^[A-Za-z0-9_-]{32,128}$') {
-                    # Signed domain-separated challenge. Caller MUST verify against
-                    # the QR public key; the responder itself grants no authorization.
-                    $message = "sendtopc-windows-identity-v1`n$($identity.id)`n$nonce"
-                    $bytes = [System.Text.Encoding]::UTF8.GetBytes($message)
-                    $signature = $signer.SignData(
-                        $bytes, [System.Security.Cryptography.HashAlgorithmName]::SHA256,
-                        [System.Security.Cryptography.DSASignatureFormat]::Rfc3279DerSequence)
-                    $body = [ordered]@{
-                        type = 'sendtopc-windows-challenge'
-                        version = 1
-                        id = $identity.id
-                        nonce = $nonce
-                        signatureDer = [Convert]::ToBase64String($signature)
-                    } | ConvertTo-Json -Compress
-                    $status = '200 OK'
-                }
-            }
-            $payload = [System.Text.Encoding]::UTF8.GetBytes($body)
-            $response = "HTTP/1.1 $status`r`nContent-Type: application/json; charset=utf-8`r`nContent-Length: $($payload.Length)`r`nCache-Control: no-store`r`nConnection: close`r`n`r`n"
-            $headerBytes = [System.Text.Encoding]::ASCII.GetBytes($response)
-            $stream.Write($headerBytes,0,$headerBytes.Length)
-            $stream.Write($payload,0,$payload.Length)
-        } catch { Write-Warning $_.Exception.Message }
-        finally { $client.Close() }
-    }
-} finally {
-    $listener.Stop()
-    if ($discoveryProcess -and -not $discoveryProcess.HasExited) { Stop-Process -Id $discoveryProcess.Id -Force }
-    $signer.Dispose()
-}
-) {
-                    # Signed domain-separated challenge. Caller MUST verify against
-                    # the QR public key; the responder itself grants no authorization.
-                    $message = "sendtopc-windows-identity-v1`n$($identity.id)`n$nonce"
-                    $bytes = [System.Text.Encoding]::UTF8.GetBytes($message)
-                    $signature = $signer.SignData(
-                        $bytes, [System.Security.Cryptography.HashAlgorithmName]::SHA256,
-                        [System.Security.Cryptography.DSASignatureFormat]::Rfc3279DerSequence)
-                    $body = [ordered]@{
-                        type = 'sendtopc-windows-challenge'
-                        version = 1
-                        id = $identity.id
-                        nonce = $nonce
-                        signatureDer = [Convert]::ToBase64String($signature)
-                    } | ConvertTo-Json -Compress
-                    $status = '200 OK'
-                }
-            }
-            $payload = [System.Text.Encoding]::UTF8.GetBytes($body)
-            $response = "HTTP/1.1 $status`r`nContent-Type: application/json; charset=utf-8`r`nContent-Length: $($payload.Length)`r`nCache-Control: no-store`r`nConnection: close`r`n`r`n"
-            $headerBytes = [System.Text.Encoding]::ASCII.GetBytes($response)
-            $stream.Write($headerBytes,0,$headerBytes.Length)
-            $stream.Write($payload,0,$payload.Length)
-        } catch { Write-Warning $_.Exception.Message }
-        finally { $client.Close() }
-    }
-} finally {
-    $listener.Stop()
-    if ($discoveryProcess -and -not $discoveryProcess.HasExited) { Stop-Process -Id $discoveryProcess.Id -Force }
-    $signer.Dispose()
-}
-) -and
-                $headers.ContainsKey('content-length') -and
-                $headers['content-length'] -match '^\d+$' -and
-                [int]$headers['content-length'] -le 1024 -and [int]$headers['content-length'] -gt 0) {
-                $count = [int]$headers['content-length']
-                $chars = [char[]]::new($count)
-                $read = 0
-                while ($read -lt $count) {
-                    $n = $reader.Read($chars,$read,$count-$read)
-                    if ($n -le 0) { throw 'Disconnected' }
-                    $read += $n
-                }
-                $request = (-join $chars) | ConvertFrom-Json
-                $nonce = [string]$request.nonce
-                if ($nonce -cmatch '^[A-Za-z0-9_-]{32,128}$') {
-                    # Signed domain-separated challenge. Caller MUST verify against
-                    # the QR public key; the responder itself grants no authorization.
-                    $message = "sendtopc-windows-identity-v1`n$($identity.id)`n$nonce"
-                    $bytes = [System.Text.Encoding]::UTF8.GetBytes($message)
-                    $signature = $signer.SignData(
-                        $bytes, [System.Security.Cryptography.HashAlgorithmName]::SHA256,
-                        [System.Security.Cryptography.DSASignatureFormat]::Rfc3279DerSequence)
-                    $body = [ordered]@{
-                        type = 'sendtopc-windows-challenge'
-                        version = 1
-                        id = $identity.id
-                        nonce = $nonce
-                        signatureDer = [Convert]::ToBase64String($signature)
-                    } | ConvertTo-Json -Compress
-                    $status = '200 OK'
+                    }
                 }
             }
             $payload = [System.Text.Encoding]::UTF8.GetBytes($body)
