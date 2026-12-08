@@ -41,7 +41,7 @@ try {
         $client = $listener.AcceptTcpClient()
         try {
             $remoteIp = ([System.Net.IPEndPoint]$client.Client.RemoteEndPoint).Address.ToString()
-            if ($remoteIp -notmatch '^(127\\.|10\\.|192\\.168\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.|169\\.254\\.)') {
+            if ($remoteIp -notmatch '^(127\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|169\.254\.)') {
                 continue
             }
             $client.ReceiveTimeout = 4000
