@@ -27,6 +27,7 @@ try {
     $start = Join-Path $root 'Start-SendToPC.ps1'
     $stdout = Join-Path $temp 'companion.stdout'
     $stderr = Join-Path $temp 'companion.stderr'
+    $env:SENDTOPC_TEST_MODE = '1'
     $process = Start-Process -FilePath 'pwsh' -PassThru -ArgumentList @(
         '-NoProfile','-File',('"' + $start + '"')
     ) -RedirectStandardOutput $stdout -RedirectStandardError $stderr
@@ -65,8 +66,25 @@ try {
         [System.Security.Cryptography.HashAlgorithmName]::SHA256,
         [System.Security.Cryptography.DSASignatureFormat]::Rfc3279DerSequence)
     if ($tampered) { throw 'Tampered challenge incorrectly accepted' }
+    # Simulate the Windows consent request without opening a GUI on CI.
+    $handoff = [System.Net.Http.StringContent]::new(
+        '{"phoneIp":"127.0.0.1","port":8734}',
+        [System.Text.Encoding]::UTF8, 'application/json')
+    $handoffReply = $http.PostAsync('http://127.0.0.1:8735/v1/open-browser',$handoff).GetAwaiter().GetResult()
+    if ([int]$handoffReply.StatusCode -ne 202) {
+        throw ('Expected consent-requested 202, received ' + $handoffReply.StatusCode)
+    }
+    $malicious = [System.Net.Http.StringContent]::new(
+        '{"phoneIp":"8.8.8.8","port":8734}',
+        [System.Text.Encoding]::UTF8, 'application/json')
+    $maliciousReply = $http.PostAsync('http://127.0.0.1:8735/v1/open-browser',$malicious).GetAwaiter().GetResult()
+    if ([int]$maliciousReply.StatusCode -ne 403) {
+        throw 'Public target was not rejected'
+    }
+    Write-Host 'PASS: safe browser handoff request, reject public/foreign target'
     Write-Host 'PASS: QR generation, DPAPI identity, Windows responder and signed challenge'
 } finally {
+    Remove-Item Env:SENDTOPC_TEST_MODE -ErrorAction SilentlyContinue
     $http.Dispose()
     if ($key) { $key.Dispose() }
     if ($process -and -not $process.HasExited) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }
