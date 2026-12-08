@@ -784,6 +784,10 @@ private fun ActiveSessionScreen(
     }
     var pendingPcQr by remember { mutableStateOf<String?>(null) }
     var scannedWindowsIdentity by remember { mutableStateOf<String?>(null) }
+    var windowsQrRaw by remember { mutableStateOf<String?>(null) }
+    var windowsIp by remember { mutableStateOf("") }
+    var windowsVerification by remember { mutableStateOf<String?>(null) }
+    var windowsChecking by remember { mutableStateOf(false) }
     var pairingInProgress by remember { mutableStateOf(false) }
     val pairingScope = rememberCoroutineScope()
     val pcQrSuccess = tr("pc_qr_success")
@@ -792,6 +796,8 @@ private fun ActiveSessionScreen(
     val browserQrApproved = tr("browser_qr_approved")
     val browserQrInvalid = tr("browser_qr_invalid")
     val browserQrScanPrompt = tr("browser_qr_scan_prompt")
+    val windowsVerifySuccess = tr("windows_verify_success")
+    val windowsVerifyFailure = tr("windows_verify_failure")
     val pcQrScanner = rememberLauncherForActivityResult(ScanContract()) { scan ->
         val scanned = scan.contents?.takeIf { it.isNotBlank() }
         if (scanned?.startsWith("sendtopc://browser-pair/") == true) {
@@ -816,6 +822,8 @@ private fun ActiveSessionScreen(
             }.getOrNull()
             if (identityName != null) {
                 scannedWindowsIdentity = identityName
+                windowsQrRaw = scanned
+                windowsVerification = null
             } else {
                 Toast.makeText(context, browserQrInvalid, Toast.LENGTH_LONG).show()
             }
@@ -827,13 +835,53 @@ private fun ActiveSessionScreen(
 
     if (scannedWindowsIdentity != null) {
         AlertDialog(
-            onDismissRequest = { scannedWindowsIdentity = null },
-            title = { Text(tr("windows_qr_identity_title")) },
-            text = { Text(tr("windows_qr_identity_body") + "\\n" + scannedWindowsIdentity) },
-            confirmButton = {
-                TextButton(onClick = { scannedWindowsIdentity = null }) {
-                    Text(tr("continue"))
+            onDismissRequest = {
+                if (!windowsChecking) {
+                    scannedWindowsIdentity = null
+                    windowsQrRaw = null
                 }
+            },
+            title = { Text(tr("windows_qr_identity_title")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(scannedWindowsIdentity.orEmpty())
+                    Text(tr("windows_verify_hint"))
+                    OutlinedTextField(
+                        value = windowsIp,
+                        onValueChange = { windowsIp = it },
+                        label = { Text(tr("windows_ip_label")) },
+                        singleLine = true,
+                        enabled = !windowsChecking,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
+                    )
+                    windowsVerification?.let { Text(it) }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !windowsChecking && windowsQrRaw != null,
+                    onClick = {
+                        val raw = windowsQrRaw ?: return@TextButton
+                        val ip = windowsIp.trim()
+                        windowsChecking = true
+                        pairingScope.launch {
+                            val verified = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val identity = com.riccardopinato.inviaalpc.transfer.WindowsCompanionVerifier.parseIdentity(raw)
+                                    com.riccardopinato.inviaalpc.transfer.WindowsCompanionVerifier.verifyAt(identity, ip)
+                                }.getOrDefault(false)
+                            }
+                            windowsChecking = false
+                            windowsVerification = if (verified) windowsVerifySuccess else windowsVerifyFailure
+                        }
+                    }
+                ) { Text(tr("windows_verify_button")) }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !windowsChecking,
+                    onClick = { scannedWindowsIdentity = null; windowsQrRaw = null }
+                ) { Text(tr("close")) }
             }
         )
     }
