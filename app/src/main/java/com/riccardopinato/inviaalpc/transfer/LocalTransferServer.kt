@@ -65,7 +65,7 @@ class LocalTransferServer(
     private val trustedDeviceStore = TransferRuntime.trustedDeviceStore
     private val authenticatedSessions = ConcurrentHashMap<String, Long>()
     // QR approvals are single-use, session-bound and short-lived.
-    private data class BrowserQrRequest(val sessionToken: String, val expiresAt: Long, val approved: Boolean = false)
+    private data class BrowserQrRequest(val sessionToken: String, val browserSecret: String, val expiresAt: Long, val approved: Boolean = false)
     private val browserQrRequests = ConcurrentHashMap<String, BrowserQrRequest>()
 
     fun approveBrowserQr(scanned: String, session: TransferSession): Boolean {
@@ -303,6 +303,8 @@ class LocalTransferServer(
                         System.currentTimeMillis() > entry.expiresAt) {
                         browserQrRequests.remove(nonce)
                         sendJson(output, 410, """{"status":"expired"}""")
+                    } else if (cookieValue(request, "qr_browser") != entry.browserSecret) {
+                        sendJson(output, 403, """{"error":"browser_binding_required"}""")
                     } else if (!entry.approved) {
                         sendJson(output, 200, """{"status":"pending"}""")
                     } else {
@@ -363,7 +365,7 @@ class LocalTransferServer(
                         dashboardPage(session)
                     )
                 } else {
-                    sendHtml(output, 200, "PIN", pinPage(session.token))
+                    sendQrPinPage(output, 200, "PIN", session.token)
                 }
             }
 
@@ -507,14 +509,12 @@ class LocalTransferServer(
         )
 
         if (!valid) {
-            sendHtml(
+            sendQrPinPage(
                 output,
                 401,
                 localized("browser_wrong_pin"),
-                pinPage(
-                    session.token,
-                    localized("browser_wrong_pin")
-                )
+                session.token,
+                localized("browser_wrong_pin")
             )
             return
         }
@@ -1662,8 +1662,37 @@ class LocalTransferServer(
         return if (offset == length) result else result.copyOf(offset)
     }
 
+    private fun sendQrPinPage(
+        output: OutputStream,
+        code: Int,
+        reason: String,
+        token: String,
+        error: String? = null
+    ) {
+        val nonce = SessionSecurity.generateToken()
+        val binding = SessionSecurity.generateToken()
+        browserQrRequests.entries.removeIf { System.currentTimeMillis() > it.value.expiresAt }
+        browserQrRequests[nonce] = BrowserQrRequest(
+            sessionToken = token,
+            browserSecret = binding,
+            expiresAt = System.currentTimeMillis() + 120_000L
+        )
+        val html = pinPage(token, nonce, error)
+        val data = html.toByteArray(StandardCharsets.UTF_8)
+        writeStatus(output, code, reason)
+        writeHeader(output, "Content-Type", "text/html; charset=utf-8")
+        writeHeader(output, "Content-Length", data.size.toString())
+        writeHeader(output, "Set-Cookie",
+            "qr_browser=$binding; Path=/qr/status/; Secure; HttpOnly; SameSite=Strict; Max-Age=120")
+        securityHeaders(output)
+        writeHeader(output, "Connection", "close")
+        endHeaders(output)
+        output.write(data)
+    }
+
     private fun pinPage(
         token: String,
+        qrNonce: String,
         error: String? = null
     ): String {
         val language =
@@ -1713,12 +1742,6 @@ class LocalTransferServer(
                 )
             )
 
-        val qrNonce = SessionSecurity.generateToken()
-        browserQrRequests.entries.removeIf { System.currentTimeMillis() > it.value.expiresAt }
-        browserQrRequests[qrNonce] = BrowserQrRequest(
-            sessionToken = token,
-            expiresAt = System.currentTimeMillis() + 120_000L
-        )
         val qrImage = browserQrPngData(qrNonce)
 
         return """<!doctype html>

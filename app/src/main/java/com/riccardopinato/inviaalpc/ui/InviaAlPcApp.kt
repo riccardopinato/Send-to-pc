@@ -783,6 +783,7 @@ private fun ActiveSessionScreen(
         mutableStateOf(false)
     }
     var pendingPcQr by remember { mutableStateOf<String?>(null) }
+    var pendingBrowserQr by remember { mutableStateOf<String?>(null) }
     var scannedWindowsIdentity by remember { mutableStateOf<String?>(null) }
     var windowsQrRaw by remember { mutableStateOf<String?>(null) }
     var windowsIp by remember { mutableStateOf("") }
@@ -803,13 +804,7 @@ private fun ActiveSessionScreen(
     val pcQrScanner = rememberLauncherForActivityResult(ScanContract()) { scan ->
         val scanned = scan.contents?.takeIf { it.isNotBlank() }
         if (scanned?.startsWith("sendtopc://browser-pair/") == true) {
-            val accepted = com.riccardopinato.inviaalpc.transfer.TransferRuntime.server
-                ?.approveBrowserQr(scanned, session) == true
-            Toast.makeText(
-                context,
-                if (accepted) browserQrApproved else browserQrInvalid,
-                Toast.LENGTH_LONG
-            ).show()
+            pendingBrowserQr = scanned
         } else if (scanned?.startsWith("{") == true) {
             val identityName = runCatching {
                 val json = org.json.JSONObject(scanned)
@@ -833,6 +828,32 @@ private fun ActiveSessionScreen(
             // Legacy PC-first HTTPS rendezvous QR remains a separate protocol.
             pendingPcQr = scanned
         }
+    }
+
+    if (pendingBrowserQr != null) {
+        AlertDialog(
+            onDismissRequest = { pendingBrowserQr = null },
+            title = { Text(tr("browser_qr_confirm_title")) },
+            text = { Text(tr("browser_qr_confirm_body")) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val scanned = pendingBrowserQr ?: return@TextButton
+                    val accepted = com.riccardopinato.inviaalpc.transfer.TransferRuntime.server
+                        ?.approveBrowserQr(scanned, session) == true
+                    pendingBrowserQr = null
+                    Toast.makeText(
+                        context,
+                        if (accepted) browserQrApproved else browserQrInvalid,
+                        Toast.LENGTH_LONG
+                    ).show()
+                }) { Text(tr("pc_qr_confirm")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingBrowserQr = null }) {
+                    Text(tr("cancel"))
+                }
+            }
+        )
     }
 
     if (scannedWindowsIdentity != null) {
