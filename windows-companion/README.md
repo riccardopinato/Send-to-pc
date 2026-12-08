@@ -27,3 +27,22 @@ A Windows GitHub Actions smoke workflow exercises QR generation, DPAPI, the HTTP
 - The prototype listens while the user runs the foreground PowerShell process. It is not a Windows service or an auto-start companion.
 - Browser QR login now requires explicit Android approval and a browser-bound temporary cookie.
 - There is **no** file-transfer authorization granted by the permanent QR alone. Release integration must implement the authenticated encrypted session and revocation tests first.
+
+
+## Trusted HTTPS browser handoff (experimental)
+
+The companion can now accept a user-triggered LAN browser-open request **only from the same phone IP**. It does not expose a transfer endpoint or accept arbitrary URLs. The Windows user must approve a visible confirmation prompt, after which the default browser opens `https://<phoneIP>:<phonePort>/connect`. This preserves the existing Android HTTPS transfer protocol.
+
+First-time trust is still done by opening the phone's displayed session URL, entering the PIN and choosing **Remember this PC** in that same browser. After that, the stable `/connect` route can reuse the browser's revocable trusted cookie. This is **not zero-touch first-time pairing**; the HTTP 202 status reports only that Windows approval was requested.
+
+The Windows companion optionally runs at login under the current user:
+
+- `pwsh -File ./windows-companion/Set-CompanionStartup.ps1` — register per-user startup
+- `pwsh -File ./windows-companion/Set-CompanionStartup.ps1 -StartNow` — register and start now
+- `pwsh -File ./windows-companion/Set-CompanionStartup.ps1 -Disable` — remove startup registration
+
+No admin privileges or system-wide service installation are requested. Existing running processes are not terminated by disabling startup. No private identity keys or file data are passed to the HTTP browser-open request.
+
+### Validation limits
+
+The Windows CI exercises the signed identity and validates the browser-open endpoint in **test mode**, without showing interactive consent or opening a real browser. Android QA builds do not prove a real phone-to-Windows connection; manual acceptance must confirm browser cookies, certificate trust, Windows approval and transfers.

@@ -36,7 +36,8 @@ $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Any, $
 try {
     $listener.Start()
     Write-Host "Send to PC identity responder listening on LAN TCP $Port"
-    Write-Host 'Only POST /v1/challenge is supported. No file access. Ctrl+C to stop.'
+    Write-Host 'Signed identity and consent-gated browser handoff only. No file access. Ctrl+C to stop.'
+    $nextBrowserRequestMillis = [long]0
     while ($true) {
         $client = $listener.AcceptTcpClient()
         try {
@@ -58,7 +59,7 @@ try {
             }
             $status = '400 Bad Request'
             $body = '{"error":"invalid_request"}'
-            if ($line -match '^POST /v1/challenge HTTP/1\.[01]$' -and
+            if (($line -match '^POST /v1/(challenge|open-browser) HTTP/1\.[01]$') -and
                 $headers.ContainsKey('content-length') -and
                 $headers['content-length'] -match '^\d+$' -and
                 [int]$headers['content-length'] -le 1024 -and [int]$headers['content-length'] -gt 0) {
@@ -71,8 +72,40 @@ try {
                     $read += $n
                 }
                 $request = (-join $chars) | ConvertFrom-Json
-                $nonce = [string]$request.nonce
-                if ($nonce -cmatch '^[A-Za-z0-9_-]{32,128}$') {
+                if ($line -match '^POST /v1/open-browser HTTP/1\.[01]$') {
+                    # Opening a trusted browser still requires Windows consent.
+                    # Never accept arbitrary URLs, paths, tokens, or commands.
+                    $phoneIp = [string]$request.phoneIp
+                    $targetPort = 0
+                    $portValid = [int]::TryParse([string]$request.port,[ref]$targetPort) -and
+                        $targetPort -ge 1024 -and $targetPort -le 65535
+                    $ipValid = $phoneIp -cmatch '^(127\.0\.0\.1|10\.([0-9]{1,3}\.){2}[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3})$'
+                    $samePeer = $phoneIp -ceq $remoteIp
+                    if ($ipValid -and $samePeer -and $portValid) {
+                        $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                        if ($now -lt $nextBrowserRequestMillis) {
+                            $status = '429 Too Many Requests'
+                            $body = '{"status":"rate_limited"}'
+                        } else {
+                            $nextBrowserRequestMillis = $now + 15000
+                            if ($env:SENDTOPC_TEST_MODE -ne '1') {
+                                $approvalScript = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'Approve-BrowserOpen.ps1'
+                                if (-not (Test-Path $approvalScript)) { throw 'Browser consent script missing' }
+                                Start-Process -FilePath 'pwsh' -ArgumentList @(
+                                    '-NoProfile','-File',('"' + $approvalScript + '"'),
+                                    '-PhoneIp',$phoneIp,'-Port',([string]$targetPort)
+                                ) -WindowStyle Hidden | Out-Null
+                            }
+                            $status = '202 Accepted'
+                            $body = '{"status":"consent_requested"}'
+                        }
+                    } else {
+                        $status = '403 Forbidden'
+                        $body = '{"error":"invalid_local_peer"}'
+                    }
+                } else {
+                    $nonce = [string]$request.nonce
+                    if ($nonce -cmatch '^[A-Za-z0-9_-]{32,128}$') {
                     # Signed domain-separated challenge. Caller MUST verify against
                     # the QR public key; the responder itself grants no authorization.
                     $message = "sendtopc-windows-identity-v1`n$($identity.id)`n$nonce"
@@ -88,6 +121,7 @@ try {
                         signatureDer = [Convert]::ToBase64String($signature)
                     } | ConvertTo-Json -Compress
                     $status = '200 OK'
+                    }
                 }
             }
             $payload = [System.Text.Encoding]::UTF8.GetBytes($body)
