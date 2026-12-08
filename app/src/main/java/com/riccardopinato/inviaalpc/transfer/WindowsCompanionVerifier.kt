@@ -41,6 +41,44 @@ object WindowsCompanionVerifier {
      * Explicit IP input avoids arbitrary LAN probing and SSRF via untrusted QR.
      * Refuse non-site-local or non-link-local addresses; no redirects.
      */
+    /**
+     * Requests a Windows consent dialog and opens the existing trusted-browser
+     * HTTPS /connect page only after the user approves on the PC.
+     * No PIN, bearer token, session key, file path, or contents are sent here.
+     * This response means a consent request was queued, NOT connected.
+     */
+    fun requestTrustedBrowserOpen(
+        identity: Identity,
+        companionIp: String,
+        phoneIp: String,
+        phonePort: Int
+    ): Boolean {
+        require(phonePort in 1024..65535)
+        require(phoneIp.matches(Regex("(?:[0-9]{1,3}\\.){3}[0-9]{1,3}")))
+        val phoneAddress = InetAddress.getByName(phoneIp)
+        require(phoneAddress.isSiteLocalAddress || phoneAddress.isLinkLocalAddress)
+        // Prevent a stale, replaced companion from accepting browser requests.
+        if (!verifyAt(identity, companionIp)) return false
+        val request = JSONObject()
+            .put("phoneIp", phoneIp)
+            .put("port", phonePort)
+            .toString().toByteArray(Charsets.UTF_8)
+        val conn = URL("http://$companionIp:8735/v1/open-browser").openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 3000
+            conn.readTimeout = 3000
+            conn.instanceFollowRedirects = false
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setFixedLengthStreamingMode(request.size)
+            conn.outputStream.use { it.write(request) }
+            return conn.responseCode == 202
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     fun verifyAt(identity: Identity, ipv4: String, port: Int = 8735): Boolean {
         require(port in 1024..65535)
         require(ipv4.matches(Regex("(?:[0-9]{1,3}\\.){3}[0-9]{1,3}")))
