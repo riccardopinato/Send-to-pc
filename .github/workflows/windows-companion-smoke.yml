@@ -1,0 +1,29 @@
+name: Windows Companion - signed QR identity smoke
+
+on:
+  push:
+    branches:
+      - "integration/qr-companion-stabilization-20261208"
+    paths:
+      - "windows-companion/**"
+      - ".github/workflows/windows-companion-smoke.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-windows-companion:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - name: Checkout exact commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Exercise Windows QR + P-256 challenge
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./windows-companion/Test-Companion.ps1
