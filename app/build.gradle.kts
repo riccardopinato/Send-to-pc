@@ -64,8 +64,8 @@ android {
         applicationId = "com.riccardopinato.inviaalpc"
         minSdk = 29
         targetSdk = 36
-        versionCode = 51
-        versionName = "1.28.7"
+        versionCode = 52
+        versionName = "1.28.8"
         buildConfigField("String", "PC_QR_PAIRING_ORIGIN", "\"$pcQrPairingOrigin\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true

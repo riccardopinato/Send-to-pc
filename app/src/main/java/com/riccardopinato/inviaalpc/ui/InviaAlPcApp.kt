@@ -788,8 +788,22 @@ private fun ActiveSessionScreen(
     val pcQrSuccess = tr("pc_qr_success")
     val pcQrFailure = tr("pc_qr_failure")
     val pcQrPrompt = tr("pc_qr_scan_prompt")
+    val browserQrApproved = tr("browser_qr_approved")
+    val browserQrInvalid = tr("browser_qr_invalid")
+    val browserQrScanPrompt = tr("browser_qr_scan_prompt")
     val pcQrScanner = rememberLauncherForActivityResult(ScanContract()) { scan ->
-        pendingPcQr = scan.contents?.takeIf { it.isNotBlank() }
+        val scanned = scan.contents?.takeIf { it.isNotBlank() }
+        if (scanned?.startsWith("sendtopc://browser-pair/") == true) {
+            val accepted = com.riccardopinato.inviaalpc.transfer.TransferRuntime.server
+                ?.approveBrowserQr(scanned, session) == true
+            Toast.makeText(
+                context,
+                if (accepted) browserQrApproved else browserQrInvalid,
+                Toast.LENGTH_LONG
+            ).show()
+        } else {
+            pendingPcQr = scanned
+        }
     }
 
     // PC-first pairing remains LAN ONLY. Its pinned HTTPS rendezvous is
@@ -943,6 +957,24 @@ private fun ActiveSessionScreen(
                         }
                     }
                 }
+            }
+        }
+
+        item {
+            OutlinedButton(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    pcQrScanner.launch(
+                        ScanOptions()
+                            .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                            .setPrompt(browserQrScanPrompt)
+                            .setBeepEnabled(false)
+                    )
+                }
+            ) {
+                AppIcon(R.drawable.ic_qr, null, Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(tr("browser_qr_scan"))
             }
         }
 
