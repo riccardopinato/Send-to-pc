@@ -1,6 +1,18 @@
 # Windows companion smoke test. No Android device required.
 # Run: pwsh -NoProfile -File ./windows-companion/Test-Companion.ps1
 $ErrorActionPreference = 'Stop'
+# Parse every companion script, including optional startup configuration, before
+# executing the integration tests. No registry changes are performed by CI.
+foreach ($file in (Get-ChildItem -Path $PSScriptRoot -Filter '*.ps1')) {
+    $tokens = $null
+    $parseErrors = $null
+    [void][System.Management.Automation.Language.Parser]::ParseFile(
+        $file.FullName, [ref]$tokens, [ref]$parseErrors)
+    if ($parseErrors.Count -gt 0) {
+        throw ('PowerShell parse error in ' + $file.Name + ': ' + ($parseErrors | Out-String))
+    }
+}
+
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $temp = Join-Path $env:TEMP ('sendtopc-qa-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $temp | Out-Null
