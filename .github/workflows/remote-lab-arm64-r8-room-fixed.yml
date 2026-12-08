@@ -8,6 +8,7 @@ on:
       - "feat/trusted-pc-reconnect-20261207"
       - "feat/compact-send-home-20261208"
       - "feat/browser-qr-pairing-20261208"
+      - "feat/windows-companion-identity-20261208"
     paths:
       - "app/**"
       - ".github/workflows/remote-lab-arm64-r8-room-fixed.yml"
@@ -65,13 +66,13 @@ jobs:
           set -euo pipefail
           mkdir -p build/arm64-fixed
           cp app/build/outputs/apk/debug/app-debug.apk \
-            build/arm64-fixed/SendToPC-Trusted-Reconnect-v1.28.8-ARM64-DEBUG.apk
+            build/arm64-fixed/SendToPC-Trusted-Reconnect-v1.28.9-ARM64-DEBUG.apk
           "${ANDROID_HOME}/build-tools/36.0.0/apksigner" verify --verbose \
-            build/arm64-fixed/SendToPC-Trusted-Reconnect-v1.28.8-ARM64-DEBUG.apk
+            build/arm64-fixed/SendToPC-Trusted-Reconnect-v1.28.9-ARM64-DEBUG.apk
           python3 - <<'PY'
           import hashlib,json,os,zipfile
           from pathlib import Path
-          apk=Path("build/arm64-fixed/SendToPC-Trusted-Reconnect-v1.28.8-ARM64-DEBUG.apk")
+          apk=Path("build/arm64-fixed/SendToPC-Trusted-Reconnect-v1.28.9-ARM64-DEBUG.apk")
           with zipfile.ZipFile(apk) as z:
               files=z.infolist()
               libs=[x for x in files if x.filename.startswith("lib/") and x.filename.endswith(".so")]
@@ -103,7 +104,7 @@ jobs:
       - name: Upload fixed code real ARM64 preview APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: send-to-pc-trusted-reconnect-v1.28.8-arm64-${{ github.sha }}
+          name: send-to-pc-trusted-reconnect-v1.28.9-arm64-${{ github.sha }}
           path: build/arm64-fixed/
           retention-days: 7
           if-no-files-found: error

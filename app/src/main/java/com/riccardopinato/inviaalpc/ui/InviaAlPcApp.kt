@@ -783,6 +783,7 @@ private fun ActiveSessionScreen(
         mutableStateOf(false)
     }
     var pendingPcQr by remember { mutableStateOf<String?>(null) }
+    var scannedWindowsIdentity by remember { mutableStateOf<String?>(null) }
     var pairingInProgress by remember { mutableStateOf(false) }
     val pairingScope = rememberCoroutineScope()
     val pcQrSuccess = tr("pc_qr_success")
@@ -801,9 +802,40 @@ private fun ActiveSessionScreen(
                 if (accepted) browserQrApproved else browserQrInvalid,
                 Toast.LENGTH_LONG
             ).show()
+        } else if (scanned?.startsWith("{") == true) {
+            val identityName = runCatching {
+                val json = org.json.JSONObject(scanned)
+                require(json.optString("type") == "sendtopc-windows-identity")
+                require(json.optInt("version") == 1)
+                require(json.getString("id").isNotBlank())
+                val key = android.util.Base64.decode(json.getString("publicKeySpki"), android.util.Base64.DEFAULT)
+                val parsed = java.security.KeyFactory.getInstance("EC")
+                    .generatePublic(java.security.spec.X509EncodedKeySpec(key))
+                require(parsed.algorithm == "EC")
+                json.optString("name").take(64).ifBlank { "PC Windows" }
+            }.getOrNull()
+            if (identityName != null) {
+                scannedWindowsIdentity = identityName
+            } else {
+                Toast.makeText(context, browserQrInvalid, Toast.LENGTH_LONG).show()
+            }
         } else {
+            // Legacy PC-first HTTPS rendezvous QR remains a separate protocol.
             pendingPcQr = scanned
         }
+    }
+
+    if (scannedWindowsIdentity != null) {
+        AlertDialog(
+            onDismissRequest = { scannedWindowsIdentity = null },
+            title = { Text(tr("windows_qr_identity_title")) },
+            text = { Text(tr("windows_qr_identity_body") + "\\n" + scannedWindowsIdentity) },
+            confirmButton = {
+                TextButton(onClick = { scannedWindowsIdentity = null }) {
+                    Text(tr("continue"))
+                }
+            }
+        )
     }
 
     // PC-first pairing remains LAN ONLY. Its pinned HTTPS rendezvous is

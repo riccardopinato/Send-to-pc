@@ -1,0 +1,83 @@
+# Send to PC - Windows LAN identity responder (PowerShell 7, Windows 10/11)
+# Experimental: signed challenge discovery ONLY. No file endpoints, no remote commands.
+# Start manually after Initialize-SendToPC.ps1. Stop with Ctrl+C.
+param([ValidateRange(1024,65535)][int]$Port = 8735)
+$ErrorActionPreference = 'Stop'
+$identityPath = Join-Path $env:LOCALAPPDATA 'SendToPC\Companion\identity.json'
+if (-not (Test-Path $identityPath)) { throw 'Run Initialize-SendToPC.ps1 first.' }
+$identity = Get-Content -Raw $identityPath | ConvertFrom-Json
+$privateBytes = [System.Security.Cryptography.ProtectedData]::Unprotect(
+    [Convert]::FromBase64String($identity.privateKeyDpapi), $null,
+    [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+$signer = [System.Security.Cryptography.ECDsa]::Create()
+try {
+    $bytesRead = 0
+    $signer.ImportPkcs8PrivateKey($privateBytes, [ref]$bytesRead)
+}
+finally { [Array]::Clear($privateBytes, 0, $privateBytes.Length) }
+$listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Any, $Port)
+$listener.Start()
+Write-Host "Send to PC identity responder listening on LAN TCP $Port"
+Write-Host 'Only POST /v1/challenge is supported. No file access. Ctrl+C to stop.'
+try {
+    while ($true) {
+        $client = $listener.AcceptTcpClient()
+        try {
+            $client.ReceiveTimeout = 4000
+            $client.SendTimeout = 4000
+            $stream = $client.GetStream()
+            $reader = [System.IO.StreamReader]::new($stream, [System.Text.Encoding]::ASCII, $false, 1024, $true)
+            $line = $reader.ReadLine()
+            $headers = @{}
+            for ($n = 0; $n -lt 30; $n++) {
+                $h = $reader.ReadLine()
+                if ([string]::IsNullOrEmpty($h)) { break }
+                $idx = $h.IndexOf(':')
+                if ($idx -gt 0) { $headers[$h.Substring(0,$idx).Trim().ToLowerInvariant()] = $h.Substring($idx+1).Trim() }
+            }
+            $status = '400 Bad Request'
+            $body = '{"error":"invalid_request"}'
+            if ($line -match '^POST /v1/challenge HTTP/1\.[01]$' -and
+                $headers.ContainsKey('content-length') -and
+                $headers['content-length'] -match '^\d+$' -and
+                [int]$headers['content-length'] -le 1024 -and [int]$headers['content-length'] -gt 0) {
+                $count = [int]$headers['content-length']
+                $chars = [char[]]::new($count)
+                $read = 0
+                while ($read -lt $count) {
+                    $n = $reader.Read($chars,$read,$count-$read)
+                    if ($n -le 0) { throw 'Disconnected' }
+                    $read += $n
+                }
+                $request = (-join $chars) | ConvertFrom-Json
+                $nonce = [string]$request.nonce
+                if ($nonce -cmatch '^[A-Za-z0-9_-]{32,128}$') {
+                    # Signed domain-separated challenge. Caller MUST verify against
+                    # the QR public key; the responder itself grants no authorization.
+                    $message = "sendtopc-windows-identity-v1`n$($identity.id)`n$nonce"
+                    $bytes = [System.Text.Encoding]::UTF8.GetBytes($message)
+                    $signature = $signer.SignData(
+                        $bytes, [System.Security.Cryptography.HashAlgorithmName]::SHA256,
+                        [System.Security.Cryptography.DSASignatureFormat]::Rfc3279DerSequence)
+                    $body = [ordered]@{
+                        type = 'sendtopc-windows-challenge'
+                        version = 1
+                        id = $identity.id
+                        nonce = $nonce
+                        signatureDer = [Convert]::ToBase64String($signature)
+                    } | ConvertTo-Json -Compress
+                    $status = '200 OK'
+                }
+            }
+            $payload = [System.Text.Encoding]::UTF8.GetBytes($body)
+            $response = "HTTP/1.1 $status`r`nContent-Type: application/json; charset=utf-8`r`nContent-Length: $($payload.Length)`r`nCache-Control: no-store`r`nConnection: close`r`n`r`n"
+            $headerBytes = [System.Text.Encoding]::ASCII.GetBytes($response)
+            $stream.Write($headerBytes,0,$headerBytes.Length)
+            $stream.Write($payload,0,$payload.Length)
+        } catch { Write-Warning $_.Exception.Message }
+        finally { $client.Close() }
+    }
+} finally {
+    $listener.Stop()
+    $signer.Dispose()
+}
