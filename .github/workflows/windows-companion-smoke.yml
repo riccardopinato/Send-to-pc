@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - "integration/qr-companion-stabilization-20261208"
+      - "feat/companion-browser-handoff-20261208"
     paths:
       - "windows-companion/**"
       - ".github/workflows/windows-companion-smoke.yml"
