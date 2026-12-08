@@ -70,7 +70,7 @@ object WindowsCompanionVerifier {
                 result.optString("nonce") != nonce) return false
             val sig = Base64.decode(result.getString("signatureDer"), Base64.DEFAULT)
             require(sig.size in 64..80)
-            val message = "sendtopc-windows-identity-v1\\n${identity.id}\\n$nonce"
+            val message = "sendtopc-windows-identity-v1\n${identity.id}\n$nonce"
             val verifier = Signature.getInstance("SHA256withECDSA")
             verifier.initVerify(identity.publicKey)
             verifier.update(message.toByteArray(Charsets.UTF_8))
