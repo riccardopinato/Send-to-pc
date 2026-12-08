@@ -620,13 +620,7 @@ private fun SendScreen(
         ) {
             Text(tr(if (showExtras) "hide_other_content" else "other_content"))
             Spacer(Modifier.width(8.dp))
-            Icon(
-                imageVector = if (showExtras)
-                    androidx.compose.material.icons.Icons.Default.KeyboardArrowUp
-                else
-                    androidx.compose.material.icons.Icons.Default.KeyboardArrowDown,
-                contentDescription = null
-            )
+            Text(if (showExtras) "⌃" else "⌄")
         }
 
         if (showExtras) {
