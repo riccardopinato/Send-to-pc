@@ -798,6 +798,8 @@ private fun ActiveSessionScreen(
     val browserQrScanPrompt = tr("browser_qr_scan_prompt")
     val windowsVerifySuccess = tr("windows_verify_success")
     val windowsVerifyFailure = tr("windows_verify_failure")
+    val windowsDiscoverSuccess = tr("windows_discover_success")
+    val windowsDiscoverFailure = tr("windows_discover_failure")
     val pcQrScanner = rememberLauncherForActivityResult(ScanContract()) { scan ->
         val scanned = scan.contents?.takeIf { it.isNotBlank() }
         if (scanned?.startsWith("sendtopc://browser-pair/") == true) {
@@ -846,6 +848,29 @@ private fun ActiveSessionScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(scannedWindowsIdentity.orEmpty())
                     Text(tr("windows_verify_hint"))
+                    OutlinedButton(
+                        enabled = !windowsChecking,
+                        onClick = {
+                            val raw = windowsQrRaw ?: return@OutlinedButton
+                            windowsChecking = true
+                            pairingScope.launch {
+                                val found = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val identity = com.riccardopinato.inviaalpc.transfer.WindowsCompanionVerifier.parseIdentity(raw)
+                                        com.riccardopinato.inviaalpc.transfer.WindowsCompanionDiscovery.discover(identity)
+                                    }.getOrNull()
+                                }
+                                windowsChecking = false
+                                if (found != null) {
+                                    windowsIp = found
+                                    windowsVerification = windowsDiscoverSuccess
+                                } else {
+                                    windowsVerification = windowsDiscoverFailure
+                                }
+                            }
+                        }
+                    ) { Text(tr("windows_discover_button")) }
+
                     OutlinedTextField(
                         value = windowsIp,
                         onValueChange = { windowsIp = it },
