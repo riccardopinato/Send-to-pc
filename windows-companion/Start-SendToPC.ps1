@@ -22,22 +22,36 @@ if (-not (Test-Path $discoveryScript)) { throw 'Missing Start-Discovery.ps1' }
 $discoveryProcess = Start-Process -FilePath 'pwsh' -ArgumentList @(
     '-NoProfile', '-File', ('"' + $discoveryScript + '"'), '-IdentityId', $identity.id
 ) -PassThru -WindowStyle Hidden
+function Read-BoundedLine([System.IO.StreamReader]$source, [int]$limit) {
+    $sb = [System.Text.StringBuilder]::new()
+    while ($sb.Length -le $limit) {
+        $c = $source.Read()
+        if ($c -lt 0) { throw 'Unexpected end of HTTP header' }
+        if ($c -eq 10) { return $sb.ToString().TrimEnd([char]13) }
+        [void]$sb.Append([char]$c)
+    }
+    throw 'Oversized HTTP header'
+}
 $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Any, $Port)
-$listener.Start()
-Write-Host "Send to PC identity responder listening on LAN TCP $Port"
-Write-Host 'Only POST /v1/challenge is supported. No file access. Ctrl+C to stop.'
 try {
+    $listener.Start()
+    Write-Host "Send to PC identity responder listening on LAN TCP $Port"
+    Write-Host 'Only POST /v1/challenge is supported. No file access. Ctrl+C to stop.'
     while ($true) {
         $client = $listener.AcceptTcpClient()
         try {
+            $remoteIp = ([System.Net.IPEndPoint]$client.Client.RemoteEndPoint).Address.ToString()
+            if ($remoteIp -notmatch '^(127\\.|10\\.|192\\.168\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.|169\\.254\\.)') {
+                continue
+            }
             $client.ReceiveTimeout = 4000
             $client.SendTimeout = 4000
             $stream = $client.GetStream()
             $reader = [System.IO.StreamReader]::new($stream, [System.Text.Encoding]::ASCII, $false, 1024, $true)
-            $line = $reader.ReadLine()
+            $line = Read-BoundedLine $reader 1024
             $headers = @{}
             for ($n = 0; $n -lt 30; $n++) {
-                $h = $reader.ReadLine()
+                $h = Read-BoundedLine $reader 4096
                 if ([string]::IsNullOrEmpty($h)) { break }
                 $idx = $h.IndexOf(':')
                 if ($idx -gt 0) { $headers[$h.Substring(0,$idx).Trim().ToLowerInvariant()] = $h.Substring($idx+1).Trim() }
