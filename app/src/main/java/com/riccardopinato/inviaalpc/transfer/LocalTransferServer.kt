@@ -1,6 +1,11 @@
 package com.riccardopinato.inviaalpc.transfer
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
+import android.util.Base64
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
 import android.util.Log
 import com.riccardopinato.inviaalpc.AppLanguageStore
 import com.riccardopinato.inviaalpc.AppText
@@ -59,6 +64,34 @@ class LocalTransferServer(
     private val resumableUploadStore = ResumableUploadStore(context)
     private val trustedDeviceStore = TransferRuntime.trustedDeviceStore
     private val authenticatedSessions = ConcurrentHashMap<String, Long>()
+    // QR approvals are single-use, session-bound and short-lived.
+    private data class BrowserQrRequest(val sessionToken: String, val expiresAt: Long, val approved: Boolean = false)
+    private val browserQrRequests = ConcurrentHashMap<String, BrowserQrRequest>()
+
+    fun approveBrowserQr(scanned: String, session: TransferSession): Boolean {
+        val prefix = "sendtopc://browser-pair/"
+        if (!scanned.startsWith(prefix)) return false
+        val nonce = scanned.removePrefix(prefix)
+        if (!nonce.matches(Regex("[A-Za-z0-9_-]{32,128}"))) return false
+        synchronized(browserQrRequests) {
+            val request = browserQrRequests[nonce] ?: return false
+            if (request.sessionToken != session.token || System.currentTimeMillis() > request.expiresAt || request.approved) return false
+            browserQrRequests[nonce] = request.copy(approved = true)
+            return true
+        }
+    }
+
+    private fun browserQrPngData(nonce: String): String {
+        val matrix = QRCodeWriter().encode("sendtopc://browser-pair/" + nonce, BarcodeFormat.QR_CODE, 240, 240)
+        val bitmap = Bitmap.createBitmap(matrix.width, matrix.height, Bitmap.Config.ARGB_8888)
+        for (y in 0 until matrix.height) for (x in 0 until matrix.width) {
+            bitmap.setPixel(x, y, if (matrix[x, y]) AndroidColor.BLACK else AndroidColor.WHITE)
+        }
+        val out = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        bitmap.recycle()
+        return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    }
     private val clientSlots = Semaphore(MAX_CONCURRENT_CLIENTS)
 
     fun start(
@@ -108,6 +141,7 @@ class LocalTransferServer(
         runCatching { serverSocket?.close() }
         serverSocket = null
         authenticatedSessions.clear()
+        browserQrRequests.clear()
         scope.cancel()
     }
 
@@ -261,6 +295,26 @@ class LocalTransferServer(
         val path = request.path
 
         when {
+            request.method == "GET" && path.startsWith("/qr/status/") -> {
+                val nonce = path.removePrefix("/qr/status/")
+                synchronized(browserQrRequests) {
+                    val entry = browserQrRequests[nonce]
+                    if (entry == null || entry.sessionToken != session.token ||
+                        System.currentTimeMillis() > entry.expiresAt) {
+                        browserQrRequests.remove(nonce)
+                        sendJson(output, 410, """{"status":"expired"}""")
+                    } else if (!entry.approved) {
+                        sendJson(output, 200, """{"status":"pending"}""")
+                    } else {
+                        browserQrRequests.remove(nonce)
+                        val sid = SessionSecurity.generateToken()
+                        authenticatedSessions[sid] = System.currentTimeMillis() + AUTH_SESSION_MS
+                        sessionManager.updateStatus(TransferStatus.CONNECTED)
+                        sendJsonWithCookie(output, 200, """{"status":"connected"}""", sessionCookie(sid))
+                    }
+                }
+            }
+
             // The token of the new session is disclosed only to a browser
             // that proves it still holds a revocable trusted-PC credential.
             request.method == "GET" && path == "/connect" -> {
@@ -1659,6 +1713,14 @@ class LocalTransferServer(
                 )
             )
 
+        val qrNonce = SessionSecurity.generateToken()
+        browserQrRequests.entries.removeIf { System.currentTimeMillis() > it.value.expiresAt }
+        browserQrRequests[qrNonce] = BrowserQrRequest(
+            sessionToken = token,
+            expiresAt = System.currentTimeMillis() + 120_000L
+        )
+        val qrImage = browserQrPngData(qrNonce)
+
         return """<!doctype html>
 <html lang="${language.code}">
 <head>
@@ -1684,8 +1746,23 @@ button{width:100%;border:0;border-radius:17px;padding:15px;background:var(--prim
 <input class="pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off" autofocus required>
 <button type="submit">""" + connect + """</button>
 </form>
+<div style="margin-top:20px;text-align:center;border-top:1px solid var(--line);padding-top:18px">
+<p class="muted" style="font-size:14px">Oppure scansiona questo QR con Send to PC sul telefono e conferma l'accesso. Scade dopo 2 minuti.</p>
+<img alt="QR connessione temporanea" width="190" height="190" style="max-width:100%;border:10px solid white;border-radius:12px" src="data:image/png;base64,""" + qrImage + """">
+</div>
 <script>
 (async function(){
+  const qrNonce='""" + qrNonce + """';
+  const qrPoll=setInterval(async()=>{
+    try{
+      const response=await fetch('/qr/status/'+qrNonce,{credentials:'same-origin',cache:'no-store'});
+      if(response.status===410){clearInterval(qrPoll);return;}
+      if(response.ok && (await response.json()).status==='connected'){
+        clearInterval(qrPoll);
+        location.reload();
+      }
+    }catch(e){}
+  },1500);
   try{
     document.getElementById('hint').textContent='""" + checkingJs + """';
     document.getElementById('pinForm').style.opacity='.45';
