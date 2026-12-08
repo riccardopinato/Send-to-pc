@@ -15,6 +15,15 @@
 
 ## Security / remaining work
 
-The static QR contains no credential and must never authorize file transfer by itself. A future Android client must discover the Windows service on the local network, generate a fresh random challenge, verify the signature against the public key from the scanned QR, and require explicit user consent before establishing an authenticated transfer channel. LAN discovery, Android challenge verification, pairing persistence, Windows service installation/autostart, and actual file transfer are **not implemented**. This responder uses plaintext HTTP only to return a publicly verifiable signature, never for confidential file payloads. Future file transfer requires a separate authenticated encrypted channel.
+The static QR contains no credential and must never authorize file transfer by itself. A future Android client must discover the Windows service on the local network, generate a fresh random challenge, verify the signature against the public key from the scanned QR, and require explicit user consent before establishing an authenticated transfer channel. LAN discovery and Android challenge verification exist as experimental code and still need physical end-to-end testing. Pairing persistence, Windows service installation/autostart, and actual companion-driven file transfer are **not implemented**. This responder uses plaintext HTTP only to return a publicly verifiable signature, never for confidential file payloads. Future file transfer requires a separate authenticated encrypted channel.
 
-The Windows scripts have not yet been executed on a Windows machine; Android CI does not test PowerShell. This is a development foundation, **not** a production-ready background companion.
+A Windows GitHub Actions smoke workflow exercises QR generation, DPAPI, the HTTP responder, ECDSA verification and tampered-response rejection. This does not substitute for testing on the user's actual Windows PC and phone. Android CI does not execute the PowerShell scripts. This is a development foundation, **not** a production-ready background companion.
+
+
+## Continuous integration (December 2026)
+
+- `windows-companion/Test-Companion.ps1` runs on a Windows GitHub Actions runner in `.github/workflows/windows-companion-smoke.yml`. It uses a disposable test identity and does not modify existing users' keys.
+- TCP 8735 exposes challenge verification **only**; UDP 8736 is an unauthenticated discovery hint that Android verifies with the signed challenge.
+- The prototype listens while the user runs the foreground PowerShell process. It is not a Windows service or an auto-start companion.
+- Browser QR login now requires explicit Android approval and a browser-bound temporary cookie.
+- There is **no** file-transfer authorization granted by the permanent QR alone. Release integration must implement the authenticated encrypted session and revocation tests first.
