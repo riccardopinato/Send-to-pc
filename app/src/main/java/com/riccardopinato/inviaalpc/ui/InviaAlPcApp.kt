@@ -789,6 +789,7 @@ private fun ActiveSessionScreen(
     var windowsIp by remember { mutableStateOf("") }
     var windowsVerification by remember { mutableStateOf<String?>(null) }
     var windowsChecking by remember { mutableStateOf(false) }
+    var verifiedWindowsIp by remember { mutableStateOf<String?>(null) }
     var pairingInProgress by remember { mutableStateOf(false) }
     val pairingScope = rememberCoroutineScope()
     val pcQrSuccess = tr("pc_qr_success")
@@ -801,6 +802,8 @@ private fun ActiveSessionScreen(
     val windowsVerifyFailure = tr("windows_verify_failure")
     val windowsDiscoverSuccess = tr("windows_discover_success")
     val windowsDiscoverFailure = tr("windows_discover_failure")
+    val windowsHandoffRequested = tr("windows_handoff_requested")
+    val windowsHandoffFailure = tr("windows_handoff_failed")
     val pcQrScanner = rememberLauncherForActivityResult(ScanContract()) { scan ->
         val scanned = scan.contents?.takeIf { it.isNotBlank() }
         if (scanned?.startsWith("sendtopc://browser-pair/") == true) {
@@ -821,6 +824,7 @@ private fun ActiveSessionScreen(
                 scannedWindowsIdentity = identityName
                 windowsQrRaw = scanned
                 windowsVerification = null
+                verifiedWindowsIp = null
             } else {
                 Toast.makeText(context, browserQrInvalid, Toast.LENGTH_LONG).show()
             }
@@ -884,6 +888,7 @@ private fun ActiveSessionScreen(
                                 windowsChecking = false
                                 if (found != null) {
                                     windowsIp = found
+                                    verifiedWindowsIp = found
                                     windowsVerification = windowsDiscoverSuccess
                                 } else {
                                     windowsVerification = windowsDiscoverFailure
@@ -894,12 +899,38 @@ private fun ActiveSessionScreen(
 
                     OutlinedTextField(
                         value = windowsIp,
-                        onValueChange = { windowsIp = it },
+                        onValueChange = { windowsIp = it; verifiedWindowsIp = null },
                         label = { Text(tr("windows_ip_label")) },
                         singleLine = true,
                         enabled = !windowsChecking,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
                     )
+                    if (verifiedWindowsIp != null) {
+                        Button(
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !windowsChecking,
+                            onClick = {
+                                val ip = verifiedWindowsIp ?: return@Button
+                                val raw = windowsQrRaw ?: return@Button
+                                windowsChecking = true
+                                pairingScope.launch {
+                                    val requested = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            val identity = com.riccardopinato.inviaalpc.transfer.WindowsCompanionVerifier.parseIdentity(raw)
+                                            com.riccardopinato.inviaalpc.transfer.WindowsCompanionVerifier.requestTrustedBrowserOpen(
+                                                identity,
+                                                ip,
+                                                session.localIp,
+                                                session.port
+                                            )
+                                        }.getOrDefault(false)
+                                    }
+                                    windowsChecking = false
+                                    windowsVerification = if (requested) windowsHandoffRequested else windowsHandoffFailure
+                                }
+                            }
+                        ) { Text(tr("windows_handoff_button")) }
+                    }
                     windowsVerification?.let { Text(it) }
                 }
             },
@@ -918,6 +949,7 @@ private fun ActiveSessionScreen(
                                 }.getOrDefault(false)
                             }
                             windowsChecking = false
+                            verifiedWindowsIp = if (verified) ip else null
                             windowsVerification = if (verified) windowsVerifySuccess else windowsVerifyFailure
                         }
                     }
