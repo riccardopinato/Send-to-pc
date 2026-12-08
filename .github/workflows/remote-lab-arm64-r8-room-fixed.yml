@@ -12,6 +12,7 @@ on:
       - "feat/windows-companion-verification-20261208"
       - "feat/windows-companion-discovery-20261208"
       - "integration/qr-companion-stabilization-20261208"
+      - "feat/companion-browser-handoff-20261208"
     paths:
       - "app/**"
       - ".github/workflows/remote-lab-arm64-r8-room-fixed.yml"
