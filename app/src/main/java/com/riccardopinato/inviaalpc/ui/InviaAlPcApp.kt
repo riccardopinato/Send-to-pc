@@ -788,6 +788,9 @@ private fun ActiveSessionScreen(
     val pcQrSuccess = tr("pc_qr_success")
     val pcQrFailure = tr("pc_qr_failure")
     val pcQrPrompt = tr("pc_qr_scan_prompt")
+    val browserQrApproved = tr("browser_qr_approved")
+    val browserQrInvalid = tr("browser_qr_invalid")
+    val browserQrScanPrompt = tr("browser_qr_scan_prompt")
     val pcQrScanner = rememberLauncherForActivityResult(ScanContract()) { scan ->
         val scanned = scan.contents?.takeIf { it.isNotBlank() }
         if (scanned?.startsWith("sendtopc://browser-pair/") == true) {
@@ -795,7 +798,7 @@ private fun ActiveSessionScreen(
                 ?.approveBrowserQr(scanned, session) == true
             Toast.makeText(
                 context,
-                tr(if (accepted) "browser_qr_approved" else "browser_qr_invalid"),
+                if (accepted) browserQrApproved else browserQrInvalid,
                 Toast.LENGTH_LONG
             ).show()
         } else {
@@ -964,7 +967,7 @@ private fun ActiveSessionScreen(
                     pcQrScanner.launch(
                         ScanOptions()
                             .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                            .setPrompt(tr("browser_qr_scan_prompt"))
+                            .setPrompt(browserQrScanPrompt)
                             .setBeepEnabled(false)
                     )
                 }
