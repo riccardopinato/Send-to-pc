@@ -545,183 +545,124 @@ private fun SendScreen(
     onDismissError: () -> Unit,
     onStart: () -> Unit
 ) {
-    LazyColumn(
-        modifier =
-            modifier
-                .fillMaxSize()
-                .padding(horizontal = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        contentPadding = PaddingValues(bottom = 24.dp)
+    var showExtras by remember { mutableStateOf(false) }
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        item {
-            PageHero(
-                eyebrow = tr("phone_pc"),
-                title = tr("connect_devices"),
-                subtitle = tr("connect_subtitle"),
-                iconRes = R.drawable.ic_devices,
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-            )
-        }
-
-        item {
-            Text(
-                tr("phone_content_optional"),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-        }
-
-        item {
+        // Compact identity header: keep the connection action visible on
+        // ordinary phone screens instead of consuming a full hero card.
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                FilledTonalButton(
-                    onClick = onPickFiles,
-                    modifier =
-                        Modifier
-                            .weight(1f)
-                            .height(64.dp)
-                ) {
-                    AppIcon(
-                        R.drawable.ic_file,
-                        null,
-                        Modifier.size(22.dp)
+                AppIcon(R.drawable.ic_devices, null, Modifier.size(28.dp))
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text(
+                        tr("connect_devices"),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
                     )
-                    Spacer(Modifier.width(8.dp))
-                    Text(tr("file"))
+                    Text(
+                        tr("phone_pc"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f)
+                    )
                 }
+            }
+        }
 
-                FilledTonalButton(
-                    onClick = onPickPhotos,
-                    modifier =
-                        Modifier
-                            .weight(1f)
-                            .height(64.dp)
-                ) {
-                    AppIcon(
-                        R.drawable.ic_photo,
-                        null,
-                        Modifier.size(22.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(tr("photo"))
-                }
+        Text(
+            tr("phone_content_optional"),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            FilledTonalButton(
+                onClick = onPickFiles,
+                modifier = Modifier.weight(1f).height(54.dp)
+            ) {
+                AppIcon(R.drawable.ic_file, null, Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(tr("file"))
+            }
+            FilledTonalButton(
+                onClick = onPickPhotos,
+                modifier = Modifier.weight(1f).height(54.dp)
+            ) {
+                AppIcon(R.drawable.ic_photo, null, Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(tr("photo"))
             }
         }
 
         if (items.isNotEmpty()) {
-            item {
-                SelectedFilesCard(
-                    items = items,
-                    onRemove = onRemove
-                )
-            }
+            SelectedFilesCard(items = items, onRemove = onRemove)
         }
 
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(18.dp)
-                ) {
-                    Text(
-                        tr("text"),
-                        fontWeight = FontWeight.Bold
-                    )
-
-                    Spacer(Modifier.height(10.dp))
-
-                    OutlinedTextField(
-                        value = text,
-                        onValueChange = onTextChange,
-                        modifier = Modifier.fillMaxWidth(),
-                        minLines = 3,
-                        maxLines = 8,
-                        placeholder = {
-                            Text(tr("text_hint"))
-                        }
-                    )
-                }
-            }
+        TextButton(
+            onClick = { showExtras = !showExtras },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(tr(if (showExtras) "hide_other_content" else "other_content"))
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                imageVector = if (showExtras)
+                    androidx.compose.material.icons.Icons.Default.KeyboardArrowUp
+                else
+                    androidx.compose.material.icons.Icons.Default.KeyboardArrowDown,
+                contentDescription = null
+            )
         }
 
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(18.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        AppIcon(
-                            R.drawable.ic_link,
-                            null,
-                            Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            tr("link"),
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    Spacer(Modifier.height(10.dp))
-
-                    OutlinedTextField(
-                        value = link,
-                        onValueChange = onLinkChange,
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        keyboardOptions =
-                            KeyboardOptions(
-                                keyboardType = KeyboardType.Uri
-                            ),
-                        placeholder = {
-                            Text("https://...")
-                        }
-                    )
-                }
-            }
+        if (showExtras) {
+            OutlinedTextField(
+                value = text,
+                onValueChange = onTextChange,
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 2,
+                maxLines = 5,
+                label = { Text(tr("text")) },
+                placeholder = { Text(tr("text_hint")) }
+            )
+            OutlinedTextField(
+                value = link,
+                onValueChange = onLinkChange,
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text(tr("link")) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                placeholder = { Text("https://...") }
+            )
         }
 
         error?.let {
-            item {
-                ErrorCard(
-                    text = it,
-                    onDismiss = onDismissError
-                )
-            }
+            ErrorCard(text = it, onDismiss = onDismissError)
         }
 
-        item {
-            Button(
-                onClick = onStart,
-                enabled = !preparing,
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .height(56.dp),
-                shape = RoundedCornerShape(18.dp)
-            ) {
-                AppIcon(
-                    R.drawable.ic_qr,
-                    null,
-                    Modifier.size(22.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    if (preparing) {
-                        tr("preparing")
-                    } else {
-                        tr("connect_pc")
-                    }
-                )
-            }
+        Button(
+            onClick = onStart,
+            enabled = !preparing,
+            modifier = Modifier.fillMaxWidth().height(54.dp),
+            shape = RoundedCornerShape(18.dp)
+        ) {
+            AppIcon(R.drawable.ic_qr, null, Modifier.size(22.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(if (preparing) tr("preparing") else tr("connect_pc"))
         }
     }
 }
