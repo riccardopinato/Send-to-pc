@@ -10,7 +10,10 @@ $privateBytes = [System.Security.Cryptography.ProtectedData]::Unprotect(
     [Convert]::FromBase64String($identity.privateKeyDpapi), $null,
     [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
 $signer = [System.Security.Cryptography.ECDsa]::Create()
-try { $signer.ImportPkcs8PrivateKey($privateBytes, [ref]0) }
+try {
+    $bytesRead = 0
+    $signer.ImportPkcs8PrivateKey($privateBytes, [ref]$bytesRead)
+}
 finally { [Array]::Clear($privateBytes, 0, $privateBytes.Length) }
 $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Any, $Port)
 $listener.Start()
