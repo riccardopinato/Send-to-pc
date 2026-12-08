@@ -15,6 +15,13 @@ try {
     $signer.ImportPkcs8PrivateKey($privateBytes, [ref]$bytesRead)
 }
 finally { [Array]::Clear($privateBytes, 0, $privateBytes.Length) }
+# Start UDP discovery responder as a separate PowerShell 7 process.
+# The UDP reply is a locator hint only; Android verifies a signed challenge.
+$discoveryScript = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'Start-Discovery.ps1'
+if (-not (Test-Path $discoveryScript)) { throw 'Missing Start-Discovery.ps1' }
+$discoveryProcess = Start-Process -FilePath 'pwsh' -ArgumentList @(
+    '-NoProfile', '-File', ('"' + $discoveryScript + '"'), '-IdentityId', $identity.id
+) -PassThru -WindowStyle Hidden
 $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Any, $Port)
 $listener.Start()
 Write-Host "Send to PC identity responder listening on LAN TCP $Port"
@@ -79,5 +86,6 @@ try {
     }
 } finally {
     $listener.Stop()
+    if ($discoveryProcess -and -not $discoveryProcess.HasExited) { Stop-Process -Id $discoveryProcess.Id -Force }
     $signer.Dispose()
 }
