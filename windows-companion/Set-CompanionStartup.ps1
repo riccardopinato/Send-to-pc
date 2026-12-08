@@ -20,7 +20,7 @@ $pwsh = (Get-Command pwsh -CommandType Application -ErrorAction Stop).Source
 # consent dialog can be displayed. No file privileges are granted by autostart.
 $command = '"' + $pwsh + '" -NoLogo -NoProfile -WindowStyle Hidden -File "' + $script + '"'
 New-Item -Path $key -Force | Out-Null
-Set-ItemProperty -Path $key -Name $name -Type String -Value $command
+New-ItemProperty -Path $key -Name $name -PropertyType String -Value $command -Force | Out-Null
 Write-Host 'Send to PC companion will start at your next Windows login.'
 if ($StartNow) {
     Start-Process -FilePath $pwsh -ArgumentList @(
