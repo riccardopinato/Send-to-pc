@@ -13,9 +13,10 @@ try {
             if ($bytes.Length -gt 200) { continue }
             $message = [System.Text.Encoding]::ASCII.GetString($bytes)
             $pattern = '^SENDTOPC_DISCOVER_V1 ' + [regex]::Escape($IdentityId) + ' ([A-Za-z0-9_-]{32,128})$'
-            if ($message -cmatch $pattern -and
-                ($remote.Address.ToString() -match '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|169\.254\.)')) {
-                $reply = "SENDTOPC_HERE_V1 $IdentityId $($Matches[1])"
+            if ($message -cmatch $pattern) {
+                $challengeNonce = $Matches[1]
+                if ($remote.Address.ToString() -notmatch '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|169\.254\.)') { continue }
+                $reply = "SENDTOPC_HERE_V1 $IdentityId $challengeNonce"
                 $replyBytes = [System.Text.Encoding]::ASCII.GetBytes($reply)
                 [void]$udp.Send($replyBytes,$replyBytes.Length,$remote)
             }
