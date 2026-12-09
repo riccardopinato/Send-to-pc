@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Send to PC — Collega telefono</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+    body { max-width: 580px; padding: 28px 18px; margin: auto; line-height: 1.5; }
+    h1 { font-size: 1.8rem; }
+    .card { padding: 20px; border: 1px solid #8886; border-radius: 20px; }
+    #qr { display: block; width: min(100%, 340px); margin: 18px auto; background: white; }
+    button { font: inherit; border: 0; border-radius: 12px; padding: 12px 18px; background: #327cfa; color: white; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    code { overflow-wrap: anywhere; }
+    .notice { font-size: .9rem; }
+    a { overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  <h1>Send to PC</h1>
+  <div class="card">
+    <h2>Collega il telefono</h2>
+    <p>Apri Send to PC sul telefono, scegli <strong>Scansiona QR del PC</strong> e inquadra questo codice.</p>
+    <button id="new" type="button">Crea un nuovo QR</button>
+    <img id="qr" alt="QR temporaneo di collegamento" hidden>
+    <p id="status" role="status">Pronto per creare il collegamento.</p>
+    <section id="result" hidden>
+      <h3>Collegamento locale ricevuto</h3>
+      <p>Apri l'indirizzo HTTPS del telefono. Il browser potrebbe mostrare un avviso per il certificato autofirmato: verifica l'impronta SHA-256 prima di continuare.</p>
+      <p><a id="local-url" rel="noreferrer noopener" target="_blank"></a></p>
+      <p>Impronta SHA-256 del certificato: <code id="fingerprint"></code></p>
+      <p class="notice">Il PIN resta visibile soltanto nell'app Android. I file vengono trasferiti sulla rete locale, non tramite questo sito.</p>
+    </section>
+  </div>
+  <p class="notice">Richiede Internet per associare il telefono; il trasferimento successivo è locale. In alternativa usa l'indirizzo LAN visualizzato sull'app, anche senza Internet.</p>
+  <script type="module" src="/connect.js"></script>
+</body>
+</html>
