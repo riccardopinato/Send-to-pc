@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import { readFile } from "node:fs/promises";
 import QRCode from "qrcode";
 import { RemoteSignaling } from "./remote-signaling.mjs";
+import { parseTurnConfig, issueTurnCredentials } from "./remote-turn.mjs";
 
 // Deployment contract: HTTPS must terminate at a trusted reverse proxy.
 // Single-process ephemeral rendezvous: never use multiple replicas without
@@ -78,9 +79,15 @@ function bearerValid(provided, expected) {
   return left.length === right.length && crypto.timingSafeEqual(left, right);
 }
 
-export function createApp({ remoteStaging = false } = {}) {
-  // Even an explicit staging flag cannot expose this endpoint in production.
-  const enableRemote = remoteStaging && process.env.NODE_ENV !== "production";
+export function createApp({ remoteStaging = false, remoteWan = false, remoteOrigin = process.env.REMOTE_PUBLIC_ORIGIN, turnConfig } = {}) {
+  // WAN opt-in requires explicit, independently configured HTTPS and Coturn.
+  // Never enable production endpoints with the old local staging flag.
+  if (remoteWan && (!remoteOrigin ||
+      !/^https:\/\/[a-zA-Z0-9][a-zA-Z0-9.-]*(?::[0-9]{2,5})?$/.test(remoteOrigin))) {
+    throw new Error("invalid_remote_public_origin");
+  }
+  const requiredTurn = remoteWan ? (turnConfig ?? parseTurnConfig()) : null;
+  const enableRemote = (remoteStaging && process.env.NODE_ENV !== "production") || remoteWan;
   const remote = new RemoteSignaling();
   return http.createServer(async (req, res) => {
     // All endpoints are accessed from the same origin. No permissive CORS.
@@ -88,6 +95,10 @@ export function createApp({ remoteStaging = false } = {}) {
     // never expose the upstream Node port directly to the Internet.
     if (process.env.NODE_ENV === "production" &&
         req.headers["x-forwarded-proto"] !== "https") {
+      return reject(res, 403);
+    }
+    if (remoteWan && (req.headers.host !== new URL(remoteOrigin).host ||
+        req.headers["x-forwarded-proto"] !== "https")) {
       return reject(res, 403);
     }
     const pathname = new URL(req.url, "http://localhost").pathname;
@@ -179,10 +190,15 @@ export function createApp({ remoteStaging = false } = {}) {
     }
 
     if (enableRemote) {
-      const match = /^\/api\/remote\/([A-Za-z0-9_-]{32})(\/messages)?$/.exec(pathname);
+      const match = /^\/api\/remote\/([A-Za-z0-9_-]{32})(\/(?:messages|ice))?$/.exec(pathname);
       if (match) {
         const id = match[1];
         const bearer = req.headers.authorization?.replace(/^Bearer /, "");
+        if (match[2] === "/ice" && req.method === "GET" && remoteWan) {
+          const role = remote.roleFor(id, bearer);
+          if (!role) return reject(res, 404);
+          return json(res, 200, issueTurnCredentials(requiredTurn, id, role));
+        }
         if (match[2] === "/messages" && req.method === "POST") {
           try {
             const payload = await bodyJson(req);
@@ -282,10 +298,11 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   const port = Number(process.env.PORT || 8080);
   const remoteLab = process.env.ENABLE_LOCAL_REMOTE_LAB === "1" &&
     process.env.NODE_ENV !== "production";
+  const remoteWanEnabled = process.env.ENABLE_REMOTE_WAN_PILOT === "1";
   // A local development entrypoint, not a deployment switch. The server
   // intentionally binds ONLY 127.0.0.1. Internet exposure requires separate
   // explicit trusted HTTPS reverse-proxy and TURN approvals.
-  createApp({ remoteStaging: remoteLab }).listen(port, "127.0.0.1", () => {
+  createApp({ remoteStaging: remoteLab, remoteWan: remoteWanEnabled }).listen(port, "127.0.0.1", () => {
     console.log(`Pairing rendezvous listening on loopback:${port}; remote lab: ${remoteLab ? "enabled" : "off"}`);
   });
 }
