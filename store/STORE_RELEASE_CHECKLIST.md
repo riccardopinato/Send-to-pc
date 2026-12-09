@@ -5,17 +5,22 @@
 | Identity | Source evidence |
 | --- | --- |
 | Canonical repo | `riccardopinato/Send-to-pc` |
-| Current source baseline | `eeab25b52dfe963938d02df6b424c22f77738c46` |
+| `main` source baseline | `eeab25b52dfe963938d02df6b424c22f77738c46` |
 | Android package | `com.riccardopinato.inviaalpc` |
 | `app/build.gradle.kts` on this SHA | `versionName=1.27.3`, `versionCode=36`, `targetSdk=36` |
 | Source manifest | `release-kit/manifest.json`: 12 NOT_VERIFIED, 2 NOT_APPLICABLE |
-| Current candidate | **NOT SELECTED**: v1.27.3 code is not an exact release-signed/physically accepted artifact |
+| Latest signed QA branch | `qa-signed/1284-consolidated-no-physical`: **v1.28.4 / code 48**, source `43adf38b087d847235210f1dadbeb86dbb056d88`, Android release run `47346848904` SUCCESS; QA/test ads only, no physical proof |
+| Current Store candidate | **NOT SELECTED**: neither `main` v1.27.3 nor signed QA v1.28.4 is certified for Play Store |
 
 ## Historical release evidence — do not transfer the verdict to current source
 
 - v1.27.0 / code 33: production-signed RC, run `38247324555`; **real-device startup crash reported**, so this release is excluded.
 - v1.27.1 / code 34: signed replacement RC, run `38254139820`, but physical/device and Store checks remained open.
-- v1.27.3 / code 36: current `main` source. Neither historical SHA/artifact fingerprints nor signing success alone verify this code. Select and build a **new immutable candidate** only after outstanding main/PR changes have been reconciled.
+- v1.27.3 / code 36: current `main` source, **not** latest work across branches.
+- v1.28.2 / code 46: signed QA source `88196d7f504b4a41d9a617fd7f9a59dd43075b15`, successful release run `47225012390`.
+- v1.28.3 / code 47: signed QA source `78eb2869cddb7090ac1deb8ac20306d4d95a7310`, successful release run `47229260004`.
+- **v1.28.4 / code 48:** latest signed QA branch `qa-signed/1284-consolidated-no-physical` source `43adf38b087d847235210f1dadbeb86dbb056d88`, successful [Android release run 47346848904](https://github.com/riccardopinato/Send-to-pc/actions/runs/47346848904). The branch is deliberately **QA**, with `store_candidate=false`, not a Play-signed production candidate; its physical status is NOT VERIFIED. Do not misrepresent 1.27.3 as the latest developed build, or 1.28.4 as merged to main.
+- None of these exact SHA identities automatically authorizes a Store release. Select and build a **new immutable candidate** only after reconciling approved feature branches and the final main source.
 - Production AdMob IDs and persistent signing have historical evidence in `RELEASE.md`; their presence in the **new** candidate must be proved again. Internal/slim APKs with debug signing/test ads are not Play candidates.
 
 ## P0 — source freeze and build identity

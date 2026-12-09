@@ -64,7 +64,7 @@ Per Google Play questa chiave viene usata come **upload key**. Se Play App Signi
 
 ## Source-to-artifact reality — 9 December 2026
 
-The checked-in `app/build.gradle.kts` on `main@eeab25b52dfe963938d02df6b424c22f77738c46` declares **v1.27.3 / code 36**, not v1.27.0 or v1.27.1. No signed APK/AAB or physical acceptance for this **exact source SHA** is established in this document. The v1.27.0 and v1.27.1 fingerprints and workflow runs below are immutable historical evidence; they must never be treated as the current release identity. The v1.27.0 APK failed physical startup; v1.27.1 was a signed follow-up candidate with physical gates still open. See `store/STORE_RELEASE_CHECKLIST.md` before selecting a new release candidate.
+The checked-in `app/build.gradle.kts` on `main@eeab25b52dfe963938d02df6b424c22f77738c46` declares **v1.27.3 / code 36**, but **newer signed QA builds exist on separate branches**, up to **v1.28.4 / code 48** (`qa-signed/1284-consolidated-no-physical`, source `43adf38b087d847235210f1dadbeb86dbb056d88`, successful run [47346848904](https://github.com/riccardopinato/Send-to-pc/actions/runs/47346848904)). That QA lane uses `store_candidate=false` and does not prove physical or Play acceptance. No signed APK/AAB or physical acceptance for this **exact source SHA** is established in this document. The v1.27.0 and v1.27.1 fingerprints and workflow runs below are immutable historical evidence; they must never be treated as the current release identity. The v1.27.0 APK failed physical startup; v1.27.1 was a signed follow-up candidate with physical gates still open. See `store/STORE_RELEASE_CHECKLIST.md` before selecting a new release candidate.
 
 ## Historical Store candidate evidence
 

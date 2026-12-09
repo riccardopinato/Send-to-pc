@@ -1,10 +1,10 @@
 # Google Play Console pack — Send to PC
 
-Target preparation: source `1.27.3` / code `36` on `main@eeab25b52dfe963938d02df6b424c22f77738c46` (9 December 2026). **NOT STORE READY; final signed candidate is not frozen.**
+Target preparation (9 December 2026): `main@eeab25b52dfe963938d02df6b424c22f77738c46` is **v1.27.3 / code 36**, while latest **signed QA** is **v1.28.4 / code 48** on separate branch `qa-signed/1284-consolidated-no-physical` ([run 47346848904](https://github.com/riccardopinato/Send-to-pc/actions/runs/47346848904)). **Neither version is Store Ready; final candidate not frozen.**
 Package: `com.riccardopinato.inviaalpc`
 Current targetSdk: 36.
 
-The former v1.27.0 store-signed artifact failed physical startup; v1.27.1 replaced it but cannot certify v1.27.3. See `store/STORE_RELEASE_CHECKLIST.md` for current P0 gates. Do not claim features from unmerged browser/companion PRs in the production listing.
+The former v1.27.0 store-signed artifact failed physical startup; v1.27.1 replaced it. The newer v1.28.4 signed QA artifact has `store_candidate=false` and no physical certification, so cannot prove Store readiness for a future merged release. See `store/STORE_RELEASE_CHECKLIST.md` for current P0 gates. Do not claim features from unmerged browser/companion PRs in the production listing.
 
 ## App access
 
