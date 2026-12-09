@@ -6,7 +6,7 @@ on:
       - "pairing-service/**"
       - ".github/workflows/pairing-service.yml"
   push:
-    branches: [main]
+    branches: [main, "feat/remote-wan-pilot-20261209"]
     paths:
       - "pairing-service/**"
       - ".github/workflows/pairing-service.yml"
