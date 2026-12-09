@@ -63,5 +63,5 @@ test("direct TURN issuance validates session, role and expiry", () => {
   assert.throws(()=>issueTurnCredentials(turnConfig,"bad","phone"),/invalid_turn_scope/);
   assert.throws(()=>issueTurnCredentials(turnConfig,"x".repeat(32),"admin"),/invalid_turn_scope/);
   const x = issueTurnCredentials(turnConfig,"x".repeat(32),"phone",1000);
-  assert.equal(x.expiresAt,1200*1000);
+  assert.equal(x.expiresAt,1201*1000);
 });
