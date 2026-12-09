@@ -23,9 +23,11 @@
 </head>
 <body>
   <h1>Collega Android al PC</h1>
-  <p>Laboratorio WebRTC: crea un QR temporaneo sul PC, inquadralo con l'app Android
-    <strong>debug</strong> e verifica il trasferimento tramite DataChannel cifrato.
-    L'ambiente corrente non è un servizio Internet pubblico.</p>
+  <p>Collegamento WebRTC sperimentale tra PC e Android:
+    genera un QR temporaneo e inquadralo con l'app Android <strong>debug</strong>.
+    Sul servizio gratuito Cloudflare usa STUN diretto: alcune reti aziendali
+    o NAT restrittivi possono impedire la connessione. Il relay TURN non è
+    attivato automaticamente. Nessun file passa per il signaling.</p>
   <section>
     <div class="controls">
       <button id="begin" type="button">Crea QR temporaneo</button>
