@@ -19,6 +19,11 @@ require(remoteLabCompactArm64 || !(remoteLabCompressNative || remoteLabCompressD
     "Native/DEX compression is only allowed in the compact ARM64 DEBUG experiment"
 }
 
+val remoteWanOrigin = providers.environmentVariable("REMOTE_WAN_ORIGIN").orNull.orEmpty().trimEnd('/')
+require(remoteWanOrigin.isEmpty() ||
+    Regex("^https://[A-Za-z0-9][A-Za-z0-9.-]*(?::[0-9]{2,5})?$").matches(remoteWanOrigin)) {
+    "REMOTE_WAN_ORIGIN must be an explicit HTTPS authority"
+}
 val pcQrPairingOrigin = providers.environmentVariable("PC_QR_PAIRING_ORIGIN").orNull.orEmpty().trimEnd('/')
 require(pcQrPairingOrigin.isEmpty() ||
     Regex("^https://[A-Za-z0-9][A-Za-z0-9.-]*(?::[0-9]{2,5})?$").matches(pcQrPairingOrigin)) {
@@ -67,6 +72,7 @@ android {
         versionCode = 56
         versionName = "1.28.12"
         buildConfigField("String", "PC_QR_PAIRING_ORIGIN", "\"$pcQrPairingOrigin\"")
+        buildConfigField("String", "REMOTE_WAN_ORIGIN", "\"$remoteWanOrigin\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
 
