@@ -1,8 +1,10 @@
 # Google Play Console pack — Send to PC
 
-Target preparation: v1.26.
+Target preparation: source `1.27.3` / code `36` on `main@eeab25b52dfe963938d02df6b424c22f77738c46` (9 December 2026). **NOT STORE READY; final signed candidate is not frozen.**
 Package: `com.riccardopinato.inviaalpc`
 Current targetSdk: 36.
+
+The former v1.27.0 store-signed artifact failed physical startup; v1.27.1 replaced it but cannot certify v1.27.3. See `store/STORE_RELEASE_CHECKLIST.md` for current P0 gates. Do not claim features from unmerged browser/companion PRs in the production listing.
 
 ## App access
 
@@ -10,6 +12,8 @@ Current targetSdk: 36.
 - No login credentials required for reviewer.
 - Core transfer requires phone and PC/browser on the same local network.
 - PC authenticates with the PIN shown on the phone.
+- The first local TLS connection uses a self-signed certificate: provide reviewer instructions for comparing its fingerprint to the phone display and browser trust UX; do not assume the browser will trust it silently.
+- The reviewer test must cover both send and receive, local-network isolation/VPN failure recovery, and a real supported browser. Any Windows-companion feature still on an unmerged PR must be excluded from this release's claims.
 
 ## Ads
 

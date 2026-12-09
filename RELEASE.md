@@ -62,9 +62,13 @@ La chiave privata non deve essere committata nel repository. Va conservata in ba
 
 Per Google Play questa chiave viene usata come **upload key**. Se Play App Signing è attivo, Google conserva e usa separatamente la Play app signing key per firmare gli APK distribuiti dallo Store. Per distribuzione APK diretta, invece, questa stessa chiave deve rimanere stabile per mantenere la continuità degli aggiornamenti.
 
-## Stato attuale
+## Source-to-artifact reality — 9 December 2026
 
-**STORE CANDIDATE GENERATED / PRODUCTION SIGNING VERIFIED — v1.27.0**
+The checked-in `app/build.gradle.kts` on `main@eeab25b52dfe963938d02df6b424c22f77738c46` declares **v1.27.3 / code 36**, not v1.27.0 or v1.27.1. No signed APK/AAB or physical acceptance for this **exact source SHA** is established in this document. The v1.27.0 and v1.27.1 fingerprints and workflow runs below are immutable historical evidence; they must never be treated as the current release identity. The v1.27.0 APK failed physical startup; v1.27.1 was an unsigned-claim-free follow-up candidate with physical gates still open. See `store/STORE_RELEASE_CHECKLIST.md` before selecting a new release candidate.
+
+## Historical Store candidate evidence
+
+**STORE CANDIDATE GENERATED / PRODUCTION SIGNING VERIFIED — v1.27.0 (historical, failed physical startup)**
 
 Canonical v1.27 Store Candidate:
 
@@ -111,7 +115,7 @@ The package and signing identity are unchanged, so v1.27.1 is the update-in-plac
 
 L'APK fisicamente verificato deve essere lo stesso artifact, con lo stesso SHA-256, poi distribuito. Una rebuild produce un artifact diverso e richiede nuova evidence.
 
-## Versione sviluppo corrente
+## Historical v1.27.1 source version (not current main)
 
 - versionName: 1.27.1
 - versionCode: 34
@@ -119,7 +123,7 @@ L'APK fisicamente verificato deve essere lo stesso artifact, con lo stesso SHA-2
 - signing identity: invariata
 - AdMob production IDs: CONFIGURED / STORE CANDIDATE VERIFIED
 
-La v1.27.0 è il Production RC canonico. L'esatto APK candidato è definito in `store/V1_27_RC_EVIDENCE.md`.
+La v1.27.0 fu il Production RC storico, **scartato dopo crash fisico all'avvio**. I suoi byte e checksum sono conservati come evidence storica in `store/V1_27_RC_EVIDENCE.md`, non come candidato attuale.
 
 
 ## Store candidate gate
