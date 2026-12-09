@@ -178,7 +178,9 @@ export async function connectRemotePeer({
     } finally { polling = false; }
   }
 
-  const interval = setInterval(pollOnce, 300);
+  // Protect Workers Free and Durable Objects quotas on commercial WAN.
+  // Local laboratory runs retain their faster 300ms refresh.
+  const interval = setInterval(pollOnce, endpoint.protocol === "https:" ? 1200 : 300);
 
   function close() {
     if (closed) return;
