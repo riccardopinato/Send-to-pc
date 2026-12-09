@@ -18,6 +18,11 @@ on:
       - "app/**"
       - ".github/workflows/remote-lab-arm64-r8-room-fixed.yml"
   workflow_dispatch:
+    inputs:
+      remote_origin:
+        description: "Optional trusted HTTPS WAN origin for internal debug APK"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -29,6 +34,8 @@ concurrency:
 jobs:
   arm64-debug-verified-build:
     runs-on: ubuntu-latest
+    env:
+      REMOTE_WAN_ORIGIN: ${{ inputs.remote_origin || '' }}
     timeout-minutes: 45
     steps:
       - name: Checkout exact tested code
