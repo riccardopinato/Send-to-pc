@@ -112,5 +112,5 @@ test("all Worker responses omit public bearer capabilities and never transfer fi
   const noToken=await (await request("/api/remote/"+a.id+"/ice")).text();
   assert.equal(noToken.includes(a.phoneToken),false);
   assert.equal((await request("/api/files","POST",a.browserToken,
-    {name:"file.txt",payload:"plaintext"})).status,404);
+    {name:"file.txt",payload:"plaintext"})).status,405);
 });
