@@ -1,6 +1,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import http from "node:http";
 import { createApp } from "../server.mjs";
 import { parseTurnConfig, issueTurnCredentials } from "../remote-turn.mjs";
 
@@ -22,6 +23,26 @@ const base = "http://127.0.0.1:" + enabled.address().port;
 const disabledBase = "http://127.0.0.1:" + disabled.address().port;
 const proxyHeaders = { host: "wan.example.test", "x-forwarded-proto": "https" };
 const bearer = token => ({ ...proxyHeaders, authorization: "Bearer " + token });
+function requestViaProxy(url, { method = "GET", headers = {} } = {}) {
+  // Node's fetch() rewrites Host to the loopback transport authority.
+  // http.request() preserves the Host header of a trusted HTTPS proxy.
+  return new Promise((resolve, reject) => {
+    const req = http.request(url, {
+      method,
+      headers: { ...proxyHeaders, ...headers }
+    }, res => {
+      const chunks = [];
+      res.on("data", chunk => chunks.push(chunk));
+      res.on("end", () => {
+        const payload = Buffer.concat(chunks).toString("utf8");
+        resolve({ status: res.statusCode, json: async () => JSON.parse(payload) });
+      });
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
 
 test("WAN mode fails closed without explicitly configured public HTTPS and Coturn", () => {
   assert.throws(() => createApp({ remoteWan: true, remoteOrigin: "http://wan.example.test", turnConfig }), /invalid_remote_public_origin/);
@@ -38,14 +59,14 @@ test("production staging route remains disabled; HTTPS origin and host are manda
 });
 
 test("capability-scoped TURN credentials are short lived and not shared across roles", async () => {
-  const r = await fetch(base + "/api/remote", { method: "POST", headers:proxyHeaders });
+  const r = await requestViaProxy(base + "/api/remote", { method: "POST" });
   assert.equal(r.status,201);
   const session = await r.json();
   const url = base + "/api/remote/" + session.id + "/ice";
-  assert.equal((await fetch(url, {headers:proxyHeaders})).status,404);
-  assert.equal((await fetch(url, {headers:bearer("invalid")})).status,404);
-  const browser = await (await fetch(url,{headers:bearer(session.browserToken)})).json();
-  const phone = await (await fetch(url,{headers:bearer(session.phoneToken)})).json();
+  assert.equal((await requestViaProxy(url)).status,404);
+  assert.equal((await requestViaProxy(url, {headers:bearer("invalid")})).status,404);
+  const browser = await (await requestViaProxy(url,{headers:bearer(session.browserToken)})).json();
+  const phone = await (await requestViaProxy(url,{headers:bearer(session.phoneToken)})).json();
   assert.equal(browser.iceTransportPolicy,"relay");
   assert.deepEqual(browser.urls,turnConfig.urls);
   assert.notEqual(browser.username,phone.username);
@@ -54,9 +75,9 @@ test("capability-scoped TURN credentials are short lived and not shared across r
   assert.equal(browser.credential,
     crypto.createHmac("sha1",turnConfig.sharedSecret).update(browser.username).digest("base64"));
   assert.equal(JSON.stringify(browser).includes(turnConfig.sharedSecret),false);
-  assert.equal((await fetch(base + "/api/remote/" + session.id,
+  assert.equal((await requestViaProxy(base + "/api/remote/" + session.id,
     { method:"DELETE", headers:bearer(session.browserToken) })).status,200);
-  assert.equal((await fetch(url,{headers:bearer(session.phoneToken)})).status,404);
+  assert.equal((await requestViaProxy(url,{headers:bearer(session.phoneToken)})).status,404);
 });
 
 test("direct TURN issuance validates session, role and expiry", () => {
