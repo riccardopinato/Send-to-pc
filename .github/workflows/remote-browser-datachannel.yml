@@ -8,6 +8,7 @@ on:
   push:
     branches:
       - "feat/remote-datachannel-browser-staging"
+      - "feat/commercial-free-cloudflare-worker-20261209"
     paths:
       - "pairing-service/**"
       - ".github/workflows/remote-browser-datachannel.yml"
