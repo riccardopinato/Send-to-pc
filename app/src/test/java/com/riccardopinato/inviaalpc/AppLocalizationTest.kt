@@ -67,6 +67,25 @@ class AppLocalizationTest {
     }
 
     @Test
+    fun localNetworkSafetyWarningMatchesHttpsTlsTransport() {
+        AppLanguage.entries.forEach { language ->
+            val warning = AppText.get(language, "unsafe_wifi")
+            org.junit.Assert.assertTrue(
+                "HTTPS must be disclosed for ${language.code}",
+                warning.contains("HTTPS", ignoreCase = true)
+            )
+            org.junit.Assert.assertFalse(
+                "Legacy non-encrypted HTTP claim remains in ${language.code}",
+                warning.contains("HTTP traffic", ignoreCase = true)
+            )
+        }
+        assertEquals(
+            "Use a trusted Wi-Fi network. HTTPS encrypts transfers after you verify that the browser certificate fingerprint matches the one shown on the phone.",
+            AppText.get(AppLanguage.EN, "unsafe_wifi")
+        )
+    }
+
+    @Test
     fun unknownKeyFallsBackToKey() {
         assertEquals(
             "unknown_key",
