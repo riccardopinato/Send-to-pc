@@ -5,6 +5,12 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import java.net.Inet4Address
 
+/**
+ * Finds an address usable by a nearby PC over LAN, or on an opted-in
+ * Tailscale-style private VPN even when the underlying transport is cellular.
+ * VPN-only selection is restricted to 100.64/10 to avoid publishing the
+ * phone's mobile network CGNAT address.
+ */
 object NetworkUtils {
 
     fun findLanIpv4(context: Context): String? {
@@ -19,16 +25,20 @@ object NetworkUtils {
         val localTransport =
             capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
                 capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-
-        if (!localTransport) return null
+        val privateVpn = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        if (!localTransport && !privateVpn) return null
 
         val properties = manager.getLinkProperties(network) ?: return null
-
         return properties.linkAddresses
             .asSequence()
             .map { it.address }
             .filterIsInstance<Inet4Address>()
-            .firstOrNull { !it.isLoopbackAddress && it.isSiteLocalAddress }
+            .firstOrNull { address ->
+                !address.isLoopbackAddress && (
+                    (privateVpn && PrivateOverlayAddressPolicy.isTailscaleRange(address)) ||
+                    (localTransport && address.isSiteLocalAddress)
+                )
+            }
             ?.hostAddress
     }
 }
