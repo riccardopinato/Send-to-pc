@@ -64,7 +64,7 @@ Per Google Play questa chiave viene usata come **upload key**. Se Play App Signi
 
 ## Source-to-artifact reality — 9 December 2026
 
-The checked-in `app/build.gradle.kts` on `main@eeab25b52dfe963938d02df6b424c22f77738c46` declares **v1.27.3 / code 36**, not v1.27.0 or v1.27.1. No signed APK/AAB or physical acceptance for this **exact source SHA** is established in this document. The v1.27.0 and v1.27.1 fingerprints and workflow runs below are immutable historical evidence; they must never be treated as the current release identity. The v1.27.0 APK failed physical startup; v1.27.1 was an unsigned-claim-free follow-up candidate with physical gates still open. See `store/STORE_RELEASE_CHECKLIST.md` before selecting a new release candidate.
+The checked-in `app/build.gradle.kts` on `main@eeab25b52dfe963938d02df6b424c22f77738c46` declares **v1.27.3 / code 36**, not v1.27.0 or v1.27.1. No signed APK/AAB or physical acceptance for this **exact source SHA** is established in this document. The v1.27.0 and v1.27.1 fingerprints and workflow runs below are immutable historical evidence; they must never be treated as the current release identity. The v1.27.0 APK failed physical startup; v1.27.1 was a signed follow-up candidate with physical gates still open. See `store/STORE_RELEASE_CHECKLIST.md` before selecting a new release candidate.
 
 ## Historical Store candidate evidence
 
