@@ -69,8 +69,8 @@ android {
         applicationId = "com.riccardopinato.inviaalpc"
         minSdk = 29
         targetSdk = 36
-        versionCode = 57
-        versionName = "1.28.13"
+        versionCode = 59
+        versionName = "1.28.15"
         buildConfigField("String", "PC_QR_PAIRING_ORIGIN", "\"$pcQrPairingOrigin\"")
         buildConfigField("String", "REMOTE_WAN_ORIGIN", "\"$remoteWanOrigin\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
