@@ -49,6 +49,10 @@ class RemoteStagingActivity : ComponentActivity() {
         private const val STAGING_ORIGIN = "http://127.0.0.1:18734"
     }
 
+    private val signalingOrigin: String get() =
+        com.riccardopinato.inviaalpc.BuildConfig.REMOTE_WAN_ORIGIN
+            .ifBlank { STAGING_ORIGIN }
+
     private var screenStatus by mutableStateOf("Nessuna sessione remota.")
     private var candidateQr by mutableStateOf<RemoteDtlsQrBinding.QrSession?>(null)
     private var connected by mutableStateOf(false)
@@ -65,7 +69,7 @@ class RemoteStagingActivity : ComponentActivity() {
             screenStatus = "Scansione annullata."
         } else {
             runCatching {
-                RemoteDtlsQrBinding.fromScannedQr(text, STAGING_ORIGIN)
+                RemoteDtlsQrBinding.fromScannedQr(text, signalingOrigin)
             }.onSuccess {
                 candidateQr = it
                 screenStatus = "QR autenticabile. Conferma la connessione."
@@ -105,9 +109,14 @@ class RemoteStagingActivity : ComponentActivity() {
                             style = MaterialTheme.typography.headlineSmall
                         )
                         Text(
-                            "Modalità DEBUG: WebRTC cifrato, QR autenticato, signaling " +
-                                "esclusivamente localhost tramite adb reverse. " +
-                                "Non è un collegamento Internet pubblico.",
+                            if (signalingOrigin.startsWith("https://"))
+                                "PILOTA WAN DEBUG: WebRTC cifrato con QR autenticato e TURN " +
+                                    "temporaneo. Richiede un servizio HTTPS e un relay TURN " +
+                                    "gestiti separatamente; non è una release pubblica."
+                            else
+                                "Modalità DEBUG: WebRTC cifrato, QR autenticato, signaling " +
+                                    "esclusivamente localhost tramite adb reverse. " +
+                                    "Non è un collegamento Internet pubblico.",
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Button(
@@ -167,7 +176,25 @@ class RemoteStagingActivity : ComponentActivity() {
 
     private fun connect(qr: RemoteDtlsQrBinding.QrSession) {
         if (peer != null) return
-        val remote = AndroidRemoteSignalBridge(qr.origin, qr.id, qr.phoneToken)
+        screenStatus = "Caricamento configurazione ICE sicura..."
+        lifecycleScope.launch {
+            val remote = AndroidRemoteSignalBridge(qr.origin, qr.id, qr.phoneToken)
+            val ice = try {
+                remote.fetchIceServers()
+            } catch (_: Exception) {
+                screenStatus = "TURN non disponibile: verifica HTTPS e credenziali del relay."
+                return@launch
+            }
+            if (peer != null || isFinishing) return@launch
+            beginPeer(qr, remote, ice)
+        }
+    }
+
+    private fun beginPeer(
+        qr: RemoteDtlsQrBinding.QrSession,
+        remote: AndroidRemoteSignalBridge,
+        ice: List<PeerConnection.IceServer>
+    ) {
         bridge = remote
         screenStatus = "Attesa dell'offerta SDP e verifica del fingerprint..."
         val rtc = AndroidWebRtcStagingPeer(
@@ -235,7 +262,8 @@ class RemoteStagingActivity : ComponentActivity() {
                     }
                 }
             },
-            iceServers = emptyList<PeerConnection.IceServer>(),
+            iceServers = ice,
+            relayOnly = qr.origin.startsWith("https://"),
             qrBinding = qr.binding,
             onFileV2 = { name, file, _ ->
                 runOnUiThread {
