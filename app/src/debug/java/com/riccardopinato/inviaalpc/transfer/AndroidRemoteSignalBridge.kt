@@ -34,29 +34,47 @@ class AndroidRemoteSignalBridge(
         base = serverBase + "/api/remote/" + sessionId
     }
 
-    suspend fun fetchIceServers(): List<org.webrtc.PeerConnection.IceServer> =
-        withContext(Dispatchers.IO) {
-            if (base.startsWith("http://127.0.0.1:")) return@withContext emptyList()
-            val response = request("$base/ice", "GET", null)
-            check(response.getInt("status") == 200) { "TURN configuration unavailable" }
-            val config = response.getJSONObject("json")
-            require(config.getString("iceTransportPolicy") == "relay")
-            require(config.getLong("expiresAt") > System.currentTimeMillis())
-            val urls = config.getJSONArray("urls")
-            require(urls.length() in 1..3)
-            val addresses = buildList {
-                for (i in 0 until urls.length()) {
-                    val u = urls.getString(i)
+    data class IceConfiguration(
+        val servers: List<org.webrtc.PeerConnection.IceServer>,
+        val relayOnly: Boolean
+    )
+
+    suspend fun fetchIceServers(): IceConfiguration = withContext(Dispatchers.IO) {
+        if (base.startsWith("http://127.0.0.1:")) {
+            return@withContext IceConfiguration(emptyList(), false)
+        }
+        val response = request("$base/ice", "GET", null)
+        check(response.getInt("status") == 200) { "ICE configuration unavailable" }
+        val config = response.getJSONObject("json")
+        val policy = config.getString("iceTransportPolicy")
+        require(policy == "relay" || policy == "all")
+        require(config.getLong("expiresAt") > System.currentTimeMillis())
+        val urls = config.getJSONArray("urls")
+        require(urls.length() in 1..10)
+        val addresses = buildList {
+            for (i in 0 until urls.length()) {
+                val u = urls.getString(i)
+                if (policy == "all") {
+                    require(u == "stun:stun.cloudflare.com:3478")
+                } else {
                     require(u.matches(Regex("turns?:[a-zA-Z0-9][a-zA-Z0-9.:-]*(?:\\?transport=(?:tcp|udp))?")))
-                    add(u)
                 }
+                add(u)
             }
+        }
+        val iceServer = if (policy == "relay") {
             val username = config.getString("username")
             val credential = config.getString("credential")
-            require(username.length in 10..120 && credential.length in 10..128)
-            listOf(org.webrtc.PeerConnection.IceServer.builder(addresses)
-                .setUsername(username).setPassword(credential).createIceServer())
+            require(username.length in 10..200 && credential.length in 10..256)
+            org.webrtc.PeerConnection.IceServer.builder(addresses)
+                .setUsername(username).setPassword(credential).createIceServer()
+        } else {
+            // Do not accept secrets in the free STUN-only response.
+            require(!config.has("username") && !config.has("credential"))
+            org.webrtc.PeerConnection.IceServer.builder(addresses).createIceServer()
         }
+        IceConfiguration(listOf(iceServer), policy == "relay")
+    }
 
     data class Signal(val seq: Long, val kind: String, val payload: String)
     data class Batch(val cursor: Long, val messages: List<Signal>)
