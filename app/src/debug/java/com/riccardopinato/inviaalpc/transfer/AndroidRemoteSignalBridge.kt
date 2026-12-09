@@ -20,15 +20,43 @@ class AndroidRemoteSignalBridge(
 
     init {
         val url = URL(serverBase)
-        require(url.protocol == "http" && url.host == "127.0.0.1" &&
-            url.port in 1024..65535 && url.path.trim('/') == "" &&
-            url.query == null && url.ref == null) {
-            "Only explicit adb-reversed loopback signaling is allowed in debug staging"
+        val loopback = url.protocol == "http" && url.host == "127.0.0.1" &&
+            url.port in 1024..65535
+        val pinnedWan = url.protocol == "https" &&
+            com.riccardopinato.inviaalpc.BuildConfig.REMOTE_WAN_ORIGIN.isNotEmpty() &&
+            serverBase == com.riccardopinato.inviaalpc.BuildConfig.REMOTE_WAN_ORIGIN
+        require((loopback || pinnedWan) && url.userInfo == null &&
+            url.path.trim('/') == "" && url.query == null && url.ref == null) {
+            "Signaling must use explicit loopback or build-pinned HTTPS"
         }
         require(Regex("[A-Za-z0-9_-]{32}").matches(sessionId))
         require(Regex("[A-Za-z0-9_-]{43}").matches(phoneToken))
-        base = "http://127.0.0.1:" + url.port + "/api/remote/" + sessionId
+        base = serverBase + "/api/remote/" + sessionId
     }
+
+    suspend fun fetchIceServers(): List<org.webrtc.PeerConnection.IceServer> =
+        withContext(Dispatchers.IO) {
+            if (base.startsWith("http://127.0.0.1:")) return@withContext emptyList()
+            val response = request("$base/ice", "GET", null)
+            check(response.getInt("status") == 200) { "TURN configuration unavailable" }
+            val config = response.getJSONObject("json")
+            require(config.getString("iceTransportPolicy") == "relay")
+            require(config.getLong("expiresAt") > System.currentTimeMillis())
+            val urls = config.getJSONArray("urls")
+            require(urls.length() in 1..3)
+            val addresses = buildList {
+                for (i in 0 until urls.length()) {
+                    val u = urls.getString(i)
+                    require(u.matches(Regex("turns?:[a-zA-Z0-9][a-zA-Z0-9.:-]*(?:\\?transport=(?:tcp|udp))?")))
+                    add(u)
+                }
+            }
+            val username = config.getString("username")
+            val credential = config.getString("credential")
+            require(username.length in 10..120 && credential.length in 10..128)
+            listOf(org.webrtc.PeerConnection.IceServer.builder(addresses)
+                .setUsername(username).setPassword(credential).createIceServer())
+        }
 
     data class Signal(val seq: Long, val kind: String, val payload: String)
     data class Batch(val cursor: Long, val messages: List<Signal>)
