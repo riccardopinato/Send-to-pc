@@ -52,6 +52,33 @@ class RemoteDtlsQrBindingInstrumentedTest {
     }
 
     @Test
+    fun acceptsExplicitPinnedHttpsOriginAndRejectsPlainHttpRemote() {
+        val now = System.currentTimeMillis()
+        val payload = JSONObject()
+            .put("v", 1)
+            .put("purpose", RemoteDtlsQrBinding.PURPOSE)
+            .put("origin", "https://wan.example.test")
+            .put("id", id)
+            .put("phoneToken", "B".repeat(43))
+            .put("expiresAt", now + 120000)
+            .put("pairingKey", secret)
+            .toString()
+        assertEquals(
+            id,
+            RemoteDtlsQrBinding.fromScannedQr(payload, "https://wan.example.test", now).id
+        )
+        expectRejected {
+            RemoteDtlsQrBinding.fromScannedQr(payload, "https://lookalike.example.test", now)
+        }
+        val httpPayload = JSONObject(payload)
+            .put("origin", "http://wan.example.test")
+            .toString()
+        expectRejected {
+            RemoteDtlsQrBinding.fromScannedQr(httpPayload, "http://wan.example.test", now)
+        }
+    }
+
+    @Test
     fun acceptsOnlyUnexpiredQrFromExplicitLoopbackOrigin() {
         val now = System.currentTimeMillis()
         val payload = JSONObject()

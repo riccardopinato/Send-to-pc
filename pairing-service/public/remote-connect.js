@@ -1,4 +1,5 @@
 import { connectRemotePeer } from "./remote-browser-peer.mjs";
+import { fetchRemoteIce } from "./remote-ice.mjs";
 import { createRemoteQrPairing } from "./remote-dtls-qr.mjs";
 import { hashBlobStreaming } from "./remote-file-v2.mjs";
 import {
@@ -90,7 +91,14 @@ el("begin").addEventListener("click", async () => {
         revoke().then(() => status("QR scaduto. Crea una nuova associazione."));
       }
     }, 1000);
+    // Only the explicit HTTPS WAN pilot needs relay-only ICE.
+    // Localhost lab remains unchanged for existing emulator regression tests.
+    const ice = location.protocol === "https:"
+      ? await fetchRemoteIce(session)
+      : { iceServers: [], iceTransportPolicy: "all" };
     peer = await connectRemotePeer({
+      iceServers: ice.iceServers,
+      iceTransportPolicy: ice.iceTransportPolicy,
       role: "browser", session, pairingKey: pairing.pairingKey,
       enableV2: true,
       onFile: async file => {

@@ -70,13 +70,18 @@ class RemoteDtlsQrBinding(
             require(expiry > now && expiry <= now + MAX_TTL_MS) { "expired_or_invalid_qr" }
             val origin = qr.getString("origin")
             require(origin == expectedOrigin) { "qr_origin_mismatch" }
-            // Staging with adb reverse is the ONLY allowed plaintext origin.
+            // Local development over adb reverse OR exact build-pinned HTTPS
+            // origin. Never trust a domain supplied only by the scanned QR.
             val address = URL(origin)
-            require(
-                address.protocol == "http" && address.host == "127.0.0.1" &&
-                    address.port in 1024..65535 && address.path.isEmpty() &&
-                    address.query == null && address.ref == null
-            ) { "invalid_staging_qr_origin" }
+            val loopback = address.protocol == "http" &&
+                address.host == "127.0.0.1" && address.port in 1024..65535
+            val httpsWan = address.protocol == "https" &&
+                address.host.matches(Regex("[A-Za-z0-9][A-Za-z0-9.-]*")) &&
+                (address.port == -1 || address.port in 1024..65535)
+            require((loopback || httpsWan) && address.userInfo == null &&
+                address.path.isEmpty() && address.query == null && address.ref == null) {
+                "invalid_staging_qr_origin"
+            }
             return QrSession(origin, id, phoneToken, RemoteDtlsQrBinding(id, qr.getString("pairingKey")))
         }
 

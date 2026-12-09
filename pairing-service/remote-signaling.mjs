@@ -65,6 +65,10 @@ export class RemoteSignaling {
     return null;
   }
 
+  roleFor(id, bearer) {
+    return this.#authenticate(id, bearer)?.role ?? null;
+  }
+
   submit(id, bearer, { kind, payload } = {}) {
     const auth = this.#authenticate(id, bearer);
     if (!auth) return { status: 404, error: "not_found" };
