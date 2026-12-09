@@ -36,7 +36,7 @@ export REMOTE_TURN_URLS='turn:turn.example.org:3478?transport=udp,turns:turn.exa
 export REMOTE_TURN_SHARED_SECRET='<secret of at least 32 UTF-8 bytes>'
 export PORT=8080
 cd pairing-service
-npm ci --ignore-scripts --no-audit --no-fund
+npm install --ignore-scripts --no-audit --no-fund
 node server.mjs
 ```
 
