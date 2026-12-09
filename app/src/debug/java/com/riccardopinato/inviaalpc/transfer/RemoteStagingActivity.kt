@@ -110,9 +110,9 @@ class RemoteStagingActivity : ComponentActivity() {
                         )
                         Text(
                             if (signalingOrigin.startsWith("https://"))
-                                "PILOTA WAN DEBUG: WebRTC cifrato con QR autenticato e TURN " +
-                                    "temporaneo. Richiede un servizio HTTPS e un relay TURN " +
-                                    "gestiti separatamente; non è una release pubblica."
+                                "PILOTA WAN DEBUG: WebRTC cifrato con QR autenticato. " +
+                                    "STUN gratuito; TURN disponibile solo se autorizzato " +
+                                    "sul server. La connessione diretta può non riuscire."
                             else
                                 "Modalità DEBUG: WebRTC cifrato, QR autenticato, signaling " +
                                     "esclusivamente localhost tramite adb reverse. " +
@@ -182,7 +182,7 @@ class RemoteStagingActivity : ComponentActivity() {
             val ice = try {
                 remote.fetchIceServers()
             } catch (_: Exception) {
-                screenStatus = "TURN non disponibile: verifica HTTPS e credenziali del relay."
+                screenStatus = "Configurazione ICE non disponibile: controlla HTTPS."
                 return@launch
             }
             if (peer != null || isFinishing) return@launch
@@ -193,7 +193,7 @@ class RemoteStagingActivity : ComponentActivity() {
     private fun beginPeer(
         qr: RemoteDtlsQrBinding.QrSession,
         remote: AndroidRemoteSignalBridge,
-        ice: List<PeerConnection.IceServer>
+        ice: AndroidRemoteSignalBridge.IceConfiguration
     ) {
         bridge = remote
         screenStatus = "Attesa dell'offerta SDP e verifica del fingerprint..."
@@ -262,8 +262,8 @@ class RemoteStagingActivity : ComponentActivity() {
                     }
                 }
             },
-            iceServers = ice,
-            relayOnly = qr.origin.startsWith("https://"),
+            iceServers = ice.servers,
+            relayOnly = ice.relayOnly,
             qrBinding = qr.binding,
             onFileV2 = { name, file, _ ->
                 runOnUiThread {
@@ -288,7 +288,7 @@ class RemoteStagingActivity : ComponentActivity() {
                             screenStatus = "Peer verificato: trasferimento pronto."
                         }
                     }
-                    delay(200)
+                    delay(if (qr.origin.startsWith("https://")) 1200L else 200L)
                 }
             } catch (_: Exception) {
                 runOnUiThread {

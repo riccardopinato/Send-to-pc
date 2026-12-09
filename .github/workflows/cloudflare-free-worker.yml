@@ -1,0 +1,55 @@
+name: Cloudflare commercial free-tier Worker checks
+
+on:
+  push:
+    branches:
+      - "feat/commercial-free-cloudflare-worker-20261209"
+    paths:
+      - "pairing-service/cloudflare/**"
+      - "pairing-service/public/**"
+      - "pairing-service/test/cloudflare-free.test.mjs"
+      - ".github/workflows/cloudflare-free-worker.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dry-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Node 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Install public asset dependencies
+        working-directory: pairing-service
+        run: npm install --ignore-scripts --no-audit --no-fund
+
+      - name: Test Durable Object signaling authorization and quotas
+        working-directory: pairing-service
+        run: node --test test/cloudflare-free.test.mjs
+
+      - name: Verify actual Wrangler Worker bundle without deploying
+        working-directory: pairing-service
+        run: |
+          npx --yes wrangler@4 deploy --dry-run \
+            --config cloudflare/wrangler.toml \
+            --outdir ../build/cloudflare-free-dry-run
+
+      - name: Verify no cloud secret bundled in build
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -d build/cloudflare-free-dry-run
+          if grep -R -E 'CF_TURN_API_TOKEN=[^[:space:]]|sk_[A-Za-z0-9]{20,}' build/cloudflare-free-dry-run; then
+            echo "Potential secret in Worker bundle"; exit 1
+          fi
+          echo "Worker source bundles without secret and without deployment"
