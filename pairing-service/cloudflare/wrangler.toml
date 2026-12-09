@@ -1,0 +1,20 @@
+name = "sendtopc-free-signal"
+main = "worker.mjs"
+compatibility_date = "2026-11-15"
+workers_dev = true
+
+[assets]
+directory = "../public"
+binding = "ASSETS"
+run_worker_first = true
+
+[[durable_objects.bindings]]
+name = "SESSIONS"
+class_name = "RemoteSessionHub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RemoteSessionHub"]
+
+[vars]
+ENABLE_METERED_TURN = "false"
