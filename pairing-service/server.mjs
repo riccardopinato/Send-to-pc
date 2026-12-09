@@ -154,6 +154,7 @@ export function createApp({ remoteStaging = false, remoteWan = false, remoteOrig
       const fileName = {
         "/remote-connect": "remote-connect.html",
         "/remote-connect.js": "remote-connect.js",
+        "/remote-ice.mjs": "remote-ice.mjs",
         "/vendor/qrcode.js": "vendor/qrcode.js",
         "/remote-staging": "remote-staging.html",
         "/remote-browser-peer.mjs": "remote-browser-peer.mjs",
