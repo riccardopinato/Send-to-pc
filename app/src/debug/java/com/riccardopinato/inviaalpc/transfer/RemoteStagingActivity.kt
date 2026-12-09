@@ -288,7 +288,7 @@ class RemoteStagingActivity : ComponentActivity() {
                             screenStatus = "Peer verificato: trasferimento pronto."
                         }
                     }
-                    delay(200)
+                    delay(if (qr.origin.startsWith("https://")) 1200L else 200L)
                 }
             } catch (_: Exception) {
                 runOnUiThread {
