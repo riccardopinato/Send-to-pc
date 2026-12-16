@@ -57,13 +57,9 @@ class AppLocalizationTest {
         AppLanguage.entries.forEach {
             language ->
             assertFalse(
-                AppText.get(
-                    language,
-                    "unsafe_wifi"
-                ).contains(
-                    "HTTP",
-                    ignoreCase = true
-                )
+                "A plaintext HTTP claim remains in ${language.code}",
+                Regex("\\bHTTP\\b", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(AppText.get(language, "unsafe_wifi"))
             )
 
             assertFalse(
@@ -114,6 +110,22 @@ class AppLocalizationTest {
     }
 
     @Test
+    fun pcBrowserInstructionsExistForEverySupportedLanguage() {
+        AppLanguage.entries.forEach { language ->
+            val instructions = AppText.get(language, "pc_browser_steps")
+            org.junit.Assert.assertTrue(
+                "Missing PC browser steps for ${language.code}",
+                instructions.isNotBlank() && instructions != "pc_browser_steps"
+            )
+            org.junit.Assert.assertFalse(
+                "Old QR hint remains in ${language.code}",
+                AppText.get(language, "waiting_pc")
+                    .contains("QR", ignoreCase = true)
+            )
+        }
+    }
+
+    @Test
     fun pcBrowserFallbackInstructionsAreTranslated() {
         AppLanguage.entries.forEach { language ->
             val instructions = AppText.get(language, "pc_browser_steps")
@@ -121,6 +133,25 @@ class AppLocalizationTest {
                 instructions != "pc_browser_steps" && instructions.contains("HTTPS")
             )
         }
+    }
+
+    @Test
+    fun localNetworkSafetyWarningMatchesHttpsTlsTransport() {
+        AppLanguage.entries.forEach { language ->
+            val warning = AppText.get(language, "unsafe_wifi")
+            org.junit.Assert.assertTrue(
+                "HTTPS must be disclosed for ${language.code}",
+                warning.contains("HTTPS", ignoreCase = true)
+            )
+            org.junit.Assert.assertFalse(
+                "Legacy non-encrypted HTTP claim remains in ${language.code}",
+                warning.contains("HTTP traffic", ignoreCase = true)
+            )
+        }
+        assertEquals(
+            "Use a trusted Wi-Fi network. HTTPS encrypts transfers after you verify that the browser certificate fingerprint matches the one shown on the phone.",
+            AppText.get(AppLanguage.EN, "unsafe_wifi")
+        )
     }
 
     @Test

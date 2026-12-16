@@ -2,15 +2,15 @@ package com.riccardopinato.inviaalpc.monetization
 
 import android.app.Activity
 import android.content.Context
-import android.os.Looper
 import android.util.Log
-import com.google.android.gms.ads.AdError
-import com.google.android.gms.ads.AdRequest
-import com.google.android.gms.ads.FullScreenContentCallback
-import com.google.android.gms.ads.LoadAdError
-import com.google.android.gms.ads.MobileAds
-import com.google.android.gms.ads.interstitial.InterstitialAd
-import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback
+import com.google.android.libraries.ads.mobile.sdk.MobileAds
+import com.google.android.libraries.ads.mobile.sdk.common.AdLoadCallback
+import com.google.android.libraries.ads.mobile.sdk.common.AdRequest
+import com.google.android.libraries.ads.mobile.sdk.common.FullScreenContentError
+import com.google.android.libraries.ads.mobile.sdk.common.LoadAdError
+import com.google.android.libraries.ads.mobile.sdk.initialization.InitializationConfig
+import com.google.android.libraries.ads.mobile.sdk.interstitial.InterstitialAd
+import com.google.android.libraries.ads.mobile.sdk.interstitial.InterstitialAdEventCallback
 import com.riccardopinato.inviaalpc.transfer.TransferOperationSummary
 import java.util.Collections
 import kotlinx.coroutines.CoroutineScope
@@ -42,12 +42,6 @@ object MonetizationController {
         CoroutineScope(
             SupervisorJob() +
                 Dispatchers.IO
-        )
-
-    private val mainScope =
-        CoroutineScope(
-            SupervisorJob() +
-                Dispatchers.Main.immediate
         )
 
     private val _state =
@@ -147,6 +141,7 @@ object MonetizationController {
         adsDisabledForSession = true
         sdkInitializing = false
         interstitialLoading = false
+
         interstitialAd = null
 
         _state.value =
@@ -213,13 +208,6 @@ object MonetizationController {
     }
 
     fun preloadInterstitial() {
-        if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainScope.launch {
-                preloadInterstitial()
-            }
-            return
-        }
-
         val current = _state.value
 
         if (
@@ -227,8 +215,7 @@ object MonetizationController {
             !current.canRequestAds ||
             !current.mobileAdsInitialized ||
             interstitialLoading ||
-            interstitialAd != null ||
-            !::appContext.isInitialized
+            interstitialAd != null
         ) {
             return
         }
@@ -237,16 +224,16 @@ object MonetizationController {
 
         try {
             val request =
-                AdRequest
-                    .Builder()
-                    .build()
+                AdRequest.Builder(
+                    AdMobConfig.interstitialId
+                ).build()
 
             InterstitialAd.load(
-                appContext,
-                AdMobConfig.interstitialId,
                 request,
                 object :
-                    InterstitialAdLoadCallback() {
+                    AdLoadCallback<
+                        InterstitialAd
+                    > {
                     override fun onAdLoaded(
                         ad: InterstitialAd
                     ) {
@@ -268,7 +255,7 @@ object MonetizationController {
                     }
 
                     override fun onAdFailedToLoad(
-                        error: LoadAdError
+                        adError: LoadAdError
                     ) {
                         interstitialLoading =
                             false
@@ -282,23 +269,15 @@ object MonetizationController {
                         Log.w(
                             TAG,
                             "Interstitial load failed: " +
-                                error.message
+                                adError.message
                         )
                     }
                 }
             )
         } catch (throwable: Throwable) {
-            interstitialLoading = false
-            interstitialAd = null
-            _state.value =
-                _state.value.copy(
-                    interstitialReady = false
-                )
-
-            Log.e(
-                TAG,
-                "Interstitial preload exception",
-                throwable
+            disableForSession(
+                stage = "interstitial_preload",
+                throwable = throwable
             )
         }
     }
@@ -376,20 +355,21 @@ object MonetizationController {
                 )
                 .apply()
 
-            ad.fullScreenContentCallback =
+            ad.adEventCallback =
                 object :
-                    FullScreenContentCallback() {
+                    InterstitialAdEventCallback {
                     override fun onAdDismissedFullScreenContent() {
                         preloadInterstitial()
                     }
 
                     override fun onAdFailedToShowFullScreenContent(
-                        error: AdError
+                        fullScreenContentError:
+                            FullScreenContentError
                     ) {
                         Log.w(
                             TAG,
                             "Interstitial show failed: " +
-                                error.message
+                                fullScreenContentError.message
                         )
                         preloadInterstitial()
                     }
@@ -398,18 +378,10 @@ object MonetizationController {
             ad.show(activity)
             true
         } catch (throwable: Throwable) {
-            interstitialAd = null
-            _state.value =
-                _state.value.copy(
-                    interstitialReady = false
-                )
-
-            Log.e(
-                TAG,
-                "Interstitial show exception",
-                throwable
+            disableForSession(
+                stage = "interstitial_show",
+                throwable = throwable
             )
-            preloadInterstitial()
             false
         }
     }
@@ -463,26 +435,31 @@ object MonetizationController {
         scope.launch {
             try {
                 MobileAds.initialize(
-                    appContext
-                )
-
-                sdkInitializing =
-                    false
-
-                if (
-                    !adsDisabledForSession
-                ) {
-                    _state.value =
-                        _state.value.copy(
-                            mobileAdsInitialized =
-                                true
+                    appContext,
+                    InitializationConfig
+                        .Builder(
+                            AdMobConfig.appId
                         )
+                        .build()
+                ) {
+                    sdkInitializing =
+                        false
 
-                    preloadInterstitial()
+                    if (
+                        !adsDisabledForSession
+                    ) {
+                        _state.value =
+                            _state.value.copy(
+                                mobileAdsInitialized =
+                                    true
+                            )
+
+                        preloadInterstitial()
+                    }
                 }
             } catch (throwable: Throwable) {
                 disableForSession(
-                    stage = "gma_legacy_initialize",
+                    stage = "gma_initialize",
                     throwable = throwable
                 )
             }

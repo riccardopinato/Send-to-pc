@@ -176,4 +176,23 @@ class TransferReliabilityPolicyTest {
                 )
         )
     }
+    @Test
+    fun rejectsInvalidChunkBoundaries() {
+        assertFalse(TransferReliabilityPolicy.isValidChunk(100L, -1L, 1L))
+        assertFalse(TransferReliabilityPolicy.isValidChunk(100L, 100L, 1L))
+        assertFalse(TransferReliabilityPolicy.isValidChunk(100L, 0L, 0L))
+        assertFalse(TransferReliabilityPolicy.isValidChunk(0L, 0L, 1L))
+        assertTrue(TransferReliabilityPolicy.isValidChunk(100L, 99L, 1L))
+    }
+
+    @Test
+    fun rejectsInvalidStorageAndBatchBoundaries() {
+        assertFalse(TransferReliabilityPolicy.hasStorageCapacity(-1L, 1L, 0L))
+        assertFalse(TransferReliabilityPolicy.hasStorageCapacity(100L, 0L, 0L))
+        assertFalse(TransferReliabilityPolicy.hasStorageCapacity(100L, 1L, -1L))
+        assertTrue(TransferReliabilityPolicy.hasStorageCapacity(Long.MAX_VALUE, Long.MAX_VALUE, 0L))
+        assertFalse(TransferReliabilityPolicy.isValidBatch("batch_12345678", 0, 1L))
+        assertFalse(TransferReliabilityPolicy.isValidBatch("batch_12345678", 1, -1L))
+        assertFalse(TransferReliabilityPolicy.isValidBatch("batch_12345678", 1, Long.MAX_VALUE))
+    }
 }

@@ -76,4 +76,24 @@ class HttpRangeTest {
             )
         )
     }
+    @Test
+    fun handlesEmptyAndExtremeFileSizes() {
+        assertNull(HttpRange.parse("bytes=0-", 0L))
+        assertNull(HttpRange.parse("bytes=0-", -1L))
+        assertEquals(0L..0L, HttpRange.parse("bytes=-99", 1L))
+        assertEquals(
+            (Long.MAX_VALUE - 1)..(Long.MAX_VALUE - 1),
+            HttpRange.parse("bytes=9223372036854775806-", Long.MAX_VALUE)
+        )
+    }
+
+    @Test
+    fun rejectsInvalidAndOverflowingRanges() {
+        for (header in listOf(
+            "bytes=-0", "bytes=10-9", "bytes=-",
+            "bytes=9223372036854775808-", "bytes=0-9223372036854775808"
+        )) {
+            assertNull(header, HttpRange.parse(header, 1000L))
+        }
+    }
 }
