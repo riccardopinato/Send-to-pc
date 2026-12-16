@@ -2050,6 +2050,7 @@ notTransferred:${jsQuoted("browser_not_transferred")},
 alreadyCompleted:${jsQuoted("browser_already_completed")},
 resumedFrom:${jsQuoted("browser_resumed_from")},
 integrity:${jsQuoted("browser_integrity_verified")},
+integrityFailed:${jsQuoted("browser_integrity_failed")},
 hashSkipped:${jsQuoted("browser_hash_skipped")},
 copied:${jsQuoted("browser_copied")},
 copyManual:${jsQuoted("browser_copy_manual")},
@@ -2359,6 +2360,11 @@ function uploadChunk(file,state,row,expectedHash){
       let data={};
       try{data=JSON.parse(xhr.responseText||'{}')}catch(e){}
 
+      if(xhr.status===409 && data.error==='hash_mismatch'){
+        reject(new Error('hash_mismatch'));
+        return;
+      }
+
       if(xhr.status===409 && typeof data.received==='number'){
         state.offset=data.received;
         resolve({retry:true});
@@ -2446,7 +2452,7 @@ async function uploadResumable(file,row){
         }
         done=true;
       }catch(e){
-        if(e.message==='cancelled')throw e;
+        if(e.message==='cancelled'||e.message==='hash_mismatch')throw e;
         if(e.message==='paused'){
           await waitWhilePaused(state,row);
           remote=await fetchUploadStatus(uploadId);
@@ -2548,7 +2554,7 @@ async function runUploadBatch(files){
         row.meta.textContent=I.cancelled;
       }else{
         failed++;
-        row.meta.textContent=I.notTransferred;
+        row.meta.textContent=e.message==='hash_mismatch'?I.integrityFailed:I.notTransferred;
       }
       row.meta.className='queueMeta queueErr';
     }

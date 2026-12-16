@@ -192,7 +192,7 @@ class LocalTransferContentInstrumentedTest {
     }
 
     @Test
-    fun browserKeepsActiveBatchControlsAndUnlocksFileSelection() {
+    fun browserKeepsBatchControlsAndStopsAfterTerminalIntegrityError() {
         TransferRuntime.initialize(context)
         val manager = TransferSessionManager(context)
         val server = LocalTransferServer(context, manager)
@@ -236,6 +236,7 @@ class LocalTransferContentInstrumentedTest {
                 window.__batchQa = 'pending';
                 (async function() {
                   const names = [];
+                  const actualRunner = runUploadBatch;
                   const file = name => new File(['synthetic'], name);
                   let settleFirst;
                   runUploadBatch = files => {
@@ -271,6 +272,33 @@ class LocalTransferContentInstrumentedTest {
                   }
                   await uploadFiles([file('second.txt')]);
                   if (names.join(',') !== 'first.txt,failed.txt,second.txt') throw Error('retry blocked');
+
+                  // Use the real page upload client and deterministic responses;
+                  // the adjacent native HTTPS test covers the actual server rejection.
+                  runUploadBatch = actualRunner;
+                  const offsets = [];
+                  window.fetch = async path => path.startsWith('/upload/status/') ? {status:404} : {ok:true};
+                  window.XMLHttpRequest = class {
+                    constructor() { this.upload = {}; this.headers = {}; }
+                    open() {}
+                    setRequestHeader(key,value) { this.headers[key] = value; }
+                    send() {
+                      const offset = Number(this.headers['X-Chunk-Offset']);
+                      offsets.push(offset);
+                      if (offset > 0) {
+                        this.status = 409;
+                        this.responseText = '{"error":"hash_mismatch"}';
+                      } else {
+                        this.status = 200;
+                        this.responseText = JSON.stringify({received:CHUNK_SIZE});
+                      }
+                      this.onload();
+                    }
+                  };
+                  await uploadFiles([new File([new Uint8Array(CHUNK_SIZE+1)],'checksum-test.bin')]);
+                  if (offsets.join(',') !== '0,'+CHUNK_SIZE ||
+                      queue.querySelector('.queueMeta').textContent !== I.integrityFailed ||
+                      input.disabled) throw Error('checksum failure was retried or misreported');
                   window.__batchQa = 'PASS';
                 })().catch(e => { window.__batchQa = 'FAIL: ' + e.message; });
                 """.trimIndent()
