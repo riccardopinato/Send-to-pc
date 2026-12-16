@@ -57,3 +57,7 @@
 The repository already has `release-kit/manifest.json`, validated structurally through `.github/workflows/android-build.yml` using a pinned Factory Core checker. Do **not** add a second manifest. The 14 declaration gates are not trusted evidence; the AppLab Store Readiness view is advisory and must retain NOT_VERIFIED until proof exists. `--require-ready` is a completeness preflight, not certification.
 
 **GO/NO-GO:** NO-GO until each applicable Store, security, physical and account-side gate has source/artifact-bound evidence. Update this checklist **per new release SHA**; do not copy old checked boxes into a newer candidate.
+
+## Quick Launch differential checkpoint — 2026-12-15
+
+Source baseline `4c7a6dddf1f541b849174932f3310e4dc83b6269`: Android checks and AdMob production preflight PASS on main; no physical acceptance inherited. Prioritize existing LAN startup, TLS and transfer integrity regressions before remote feature work. Keep remote/QR/companion experiments and dependency bumps separate until exact candidate selection, review and appropriate runtime evidence. Historical signed QA branches are not main or Store certification. Added HTTP Range and transfer boundary regression coverage; exact-head CI pending. No runtime changes, publication or Console activity in this change.
