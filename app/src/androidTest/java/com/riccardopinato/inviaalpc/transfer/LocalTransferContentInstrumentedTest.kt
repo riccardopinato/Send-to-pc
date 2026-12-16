@@ -277,7 +277,27 @@ class LocalTransferContentInstrumentedTest {
                   // the adjacent native HTTPS test covers the actual server rejection.
                   runUploadBatch = actualRunner;
                   const offsets = [];
-                  window.fetch = async path => path.startsWith('/upload/status/') ? {status:404} : {ok:true};
+                  let qaMode = 'hashMismatch';
+                  let finalAckLost = false;
+                  let checksumDigest;
+                  let resumed;
+                  let cancelArrived;
+                  let cancelGate;
+                  window.fetch = async path => {
+                    if (path.startsWith('/upload/status/')) {
+                      if (qaMode === 'finalAck' && finalAckLost) {
+                        return {ok:true,json:async()=>({
+                          received:CHUNK_SIZE+1,completed:true,sha256:checksumDigest
+                        })};
+                      }
+                      return {status:404};
+                    }
+                    if (path.startsWith('/upload/cancel/') && cancelGate) {
+                      cancelArrived();
+                      await cancelGate;
+                    }
+                    return {ok:true};
+                  };
                   window.XMLHttpRequest = class {
                     constructor() { this.upload = {}; this.headers = {}; }
                     open() {}
@@ -286,6 +306,12 @@ class LocalTransferContentInstrumentedTest {
                       const offset = Number(this.headers['X-Chunk-Offset']);
                       offsets.push(offset);
                       if (offset > 0) {
+                        if (qaMode === 'finalAck' || qaMode === 'cancelBackoff') {
+                          finalAckLost = qaMode === 'finalAck';
+                          this.onerror();
+                          if (resumed) resumed();
+                          return;
+                        }
                         this.status = 409;
                         this.responseText = '{"error":"hash_mismatch"}';
                       } else {
@@ -315,6 +341,43 @@ class LocalTransferContentInstrumentedTest {
                     throw Error('checksum scenario: nativeBlob=' + nativeArrayBuffer +
                       '; offsets=' + offsets.join(',') + '; terminal=' + (integrityStatus === I.integrityFailed) +
                       '; locked=' + input.disabled);
+                  }
+                  // If a valid final receipt already proves completion, do not
+                  // emit any empty retry at EOF or show a false failure.
+                  qaMode = 'finalAck';
+                  offsets.length = 0;
+                  checksumDigest = await clientSha256(checksumFile);
+                  await uploadFiles([checksumFile]);
+                  if (offsets.join(',') !== '0,'+CHUNK_SIZE ||
+                      !queue.querySelector('.queueHash').textContent.includes(checksumDigest) ||
+                      !queue.querySelector('.queueMeta').textContent.startsWith(I.completed)) {
+                    throw Error('lost final ACK was not reconciled: '+offsets.join(','));
+                  }
+
+                  // Cancel while reconnecting and hold the receiver response.
+                  // The old batch must not start another chunk or release the
+                  // picker until the cancel request has settled.
+                  qaMode = 'cancelBackoff';
+                  offsets.length = 0;
+                  let releaseCancel;
+                  cancelGate = new Promise(resolve => { releaseCancel = resolve; });
+                  const startedCancel = new Promise(resolve => { cancelArrived = resolve; });
+                  const reconnecting = new Promise(resolve => { resumed = resolve; });
+                  const secondRun = uploadFiles([checksumFile]);
+                  try {
+                    await reconnecting;
+                    queue.querySelector('button.cancel').click();
+                    await startedCancel;
+                    await new Promise(resolve => setTimeout(resolve,950));
+                    if (offsets.join(',') !== '0,'+CHUNK_SIZE || !input.disabled) {
+                      throw Error('cancellation allowed later chunk or unlocked prematurely');
+                    }
+                  } finally {
+                    releaseCancel();
+                  }
+                  await secondRun;
+                  if (input.disabled || queue.querySelector('.queueMeta').textContent !== I.cancelled) {
+                    throw Error('cancel did not settle the batch');
                   }
                   window.__batchQa = 'PASS';
                 })().catch(e => { window.__batchQa = 'FAIL: ' + e.message; });

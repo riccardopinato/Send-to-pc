@@ -2314,15 +2314,24 @@ function waitWhilePaused(state,row){
 }
 
 async function cancelRemote(uploadId){
+  // Keep the batch lock until the cancel request settles, without waiting
+  // indefinitely on a Wi-Fi interruption. Remote cleanup is best effort.
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),5000);
   try{
     await fetch('/upload/cancel/""" +
             session.token +
             """',{
       method:'POST',
       headers:{'Content-Type':'application/x-www-form-urlencoded'},
-      body:'uploadId='+encodeURIComponent(uploadId)
+      body:'uploadId='+encodeURIComponent(uploadId),
+      signal:controller.signal
     });
-  }catch(e){}
+  }catch(e){
+    // Local cancel does not prove that the receiver removed a pending file.
+  }finally{
+    clearTimeout(timeout);
+  }
 }
 
 function uploadChunk(file,state,row,expectedHash){
@@ -2395,14 +2404,35 @@ async function uploadResumable(file,row){
   const state={
     uploadId,
     file,
-    offset:Math.min(Number(remote.received||0),file.size),
+    offset:0,
     paused:false,
     cancelled:false,
+    cancelRequest:null,
     xhr:null
   };
   uploadStates.set(uploadId,state);
 
+  let confirmed=null;
+
+  function checkCancelled(){
+    if(state.cancelled)throw new Error('cancelled');
+  }
+
+  function applyRemote(receipt){
+    const received=receipt.received;
+    if(!Number.isSafeInteger(received)||received<0||received>file.size)return;
+    state.offset=received;
+    if(receipt.completed===true&&received===file.size)confirmed=receipt;
+  }
+
+  function verifyCompleted(receipt){
+    if(receipt.completed!==true||receipt.received!==file.size)throw new Error('not_completed');
+    if(expectedHash&&receipt.sha256!==expectedHash)throw new Error('hash_mismatch');
+  }
+
+  applyRemote(remote);
   if(remote.completed){
+    verifyCompleted(remote);
     row.meta.textContent=I.alreadyCompleted+' • '+humanBytes(file.size);
     row.meta.className='queueMeta queueOk';
     row.pause.disabled=true;
@@ -2418,79 +2448,83 @@ async function uploadResumable(file,row){
     if(state.paused && state.xhr)state.xhr.abort();
   };
 
-  row.cancel.onclick=async()=>{
-    if(state.cancelled)return;
+  row.cancel.onclick=()=>{
+    if(state.cancelled)return state.cancelRequest;
     state.cancelled=true;
-    if(state.xhr)state.xhr.abort();
-    await cancelRemote(uploadId);
-    row.meta.textContent=I.cancelled;
-    row.meta.className='queueMeta queueErr';
     row.pause.disabled=true;
     row.cancel.disabled=true;
+    state.cancelRequest=cancelRemote(uploadId);
+    if(state.xhr)state.xhr.abort();
+    return state.cancelRequest;
   };
 
   if(state.offset>0){
     row.meta.textContent=fmt(I.resumedFrom,humanBytes(state.offset))+' • '+Math.round(state.offset/file.size*100)+'%';
   }
 
-  let finalData=remote;
+  try{
+    while(state.offset<file.size){
+      await waitWhilePaused(state,row);
+      checkCancelled();
 
-  while(state.offset<file.size){
-    await waitWhilePaused(state,row);
-    if(state.cancelled)throw new Error('cancelled');
+      let attempt=0;
+      let done=false;
 
-    let attempt=0;
-    let done=false;
-
-    while(!done){
-      try{
-        finalData=await uploadChunk(file,state,row,expectedHash);
-        if(finalData.retry===true){
-          attempt++;
-          if(attempt>4)throw new Error('offset_loop');
-          continue;
-        }
-        done=true;
-      }catch(e){
-        if(e.message==='cancelled'||e.message==='hash_mismatch')throw e;
-        if(e.message==='paused'){
-          await waitWhilePaused(state,row);
-          remote=await fetchUploadStatus(uploadId);
-          state.offset=Math.min(Number(remote.received||state.offset),file.size);
-          done=true;
-          continue;
-        }
-
-        attempt++;
-        if(attempt>4)throw e;
-
-        row.meta.textContent=I.reconnecting+' '+attempt+'/4...';
-        await new Promise(r=>setTimeout(r,800*attempt));
-
+      while(!done&&state.offset<file.size){
+        checkCancelled();
         try{
-          remote=await fetchUploadStatus(uploadId);
-          state.offset=Math.min(Number(remote.received||state.offset),file.size);
-        }catch(ignore){}
+          const reply=await uploadChunk(file,state,row,expectedHash);
+          checkCancelled();
+          if(reply.retry===true){
+            attempt++;
+            if(attempt>4)throw new Error('offset_loop');
+            continue;
+          }
+          done=true;
+        }catch(e){
+          checkCancelled();
+          if(e.message==='hash_mismatch')throw e;
+          if(e.message==='paused'){
+            await waitWhilePaused(state,row);
+            remote=await fetchUploadStatus(uploadId);
+            checkCancelled();
+            applyRemote(remote);
+            done=true;
+            continue;
+          }
+
+          attempt++;
+          if(attempt>4)throw e;
+
+          row.meta.textContent=I.reconnecting+' '+attempt+'/4...';
+          await new Promise(r=>setTimeout(r,800*attempt));
+          checkCancelled();
+          remote=await fetchUploadStatus(uploadId).catch(()=>null);
+          checkCancelled();
+          if(remote)applyRemote(remote);
+        }
       }
     }
+
+    remote=confirmed||await fetchUploadStatus(uploadId);
+    checkCancelled();
+    verifyCompleted(remote);
+
+    if(remote.sha256){
+      row.hash.textContent=
+        expectedHash
+          ? I.integrity+' • SHA-256 '+remote.sha256
+          : 'SHA-256 '+remote.sha256;
+    }else if(file.size>256*1024*1024){
+      row.hash.textContent=I.hashSkipped;
+    }
+
+    return remote;
+  }finally{
+    if(state.cancelRequest)await state.cancelRequest;
+    row.pause.disabled=true;
+    row.cancel.disabled=true;
   }
-
-  remote=await fetchUploadStatus(uploadId);
-  if(!remote.completed)throw new Error('not_completed');
-
-  row.pause.disabled=true;
-  row.cancel.disabled=true;
-
-  if(remote.sha256){
-    row.hash.textContent=
-      expectedHash
-        ? I.integrity+' • SHA-256 '+remote.sha256
-        : 'SHA-256 '+remote.sha256;
-  }else if(file.size>256*1024*1024){
-    row.hash.textContent=I.hashSkipped;
-  }
-
-  return remote;
 }
 
 async function uploadFiles(files){
