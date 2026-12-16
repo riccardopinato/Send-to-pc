@@ -295,10 +295,27 @@ class LocalTransferContentInstrumentedTest {
                       this.onload();
                     }
                   };
-                  await uploadFiles([new File([new Uint8Array(CHUNK_SIZE+1)],'checksum-test.bin')]);
+                  const checksumFile = new File([new Uint8Array(CHUNK_SIZE+1)],'checksum-test.bin');
+                  const nativeArrayBuffer = typeof checksumFile.arrayBuffer === 'function';
+                  // API 29's stock WebView predates Blob.arrayBuffer. Adapt only
+                  // this synthetic File so the desktop client can still execute
+                  // its real digest and the terminal-response branch in this test.
+                  if (!nativeArrayBuffer) {
+                    checksumFile.arrayBuffer = () => new Promise((resolve,reject) => {
+                      const reader = new FileReader();
+                      reader.onload = () => resolve(reader.result);
+                      reader.onerror = () => reject(reader.error);
+                      reader.readAsArrayBuffer(checksumFile);
+                    });
+                  }
+                  await uploadFiles([checksumFile]);
+                  const integrityStatus = queue.querySelector('.queueMeta').textContent;
                   if (offsets.join(',') !== '0,'+CHUNK_SIZE ||
-                      queue.querySelector('.queueMeta').textContent !== I.integrityFailed ||
-                      input.disabled) throw Error('checksum failure was retried or misreported');
+                      integrityStatus !== I.integrityFailed || input.disabled) {
+                    throw Error('checksum scenario: nativeBlob=' + nativeArrayBuffer +
+                      '; offsets=' + offsets.join(',') + '; terminal=' + (integrityStatus === I.integrityFailed) +
+                      '; locked=' + input.disabled);
+                  }
                   window.__batchQa = 'PASS';
                 })().catch(e => { window.__batchQa = 'FAIL: ' + e.message; });
                 """.trimIndent()
