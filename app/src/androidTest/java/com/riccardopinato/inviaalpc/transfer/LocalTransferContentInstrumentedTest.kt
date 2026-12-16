@@ -5,6 +5,9 @@ import android.content.Context
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
+import android.os.SystemClock
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.json.JSONObject
@@ -22,6 +25,8 @@ import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
@@ -182,6 +187,113 @@ class LocalTransferContentInstrumentedTest {
                 "/upload/status/${session.token}/$uploadId", sid)
             assertEquals(404, status.code)
         } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun browserKeepsActiveBatchControlsAndUnlocksFileSelection() {
+        TransferRuntime.initialize(context)
+        val manager = TransferSessionManager(context)
+        val server = LocalTransferServer(context, manager)
+        val port = server.start("127.0.0.1")
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        var view: WebView? = null
+        try {
+            val session = manager.create(
+                "127.0.0.1", port, server.certificateFingerprintSha256,
+                emptyList(), null, null
+            )
+            val sid = authenticate(port, session)
+            val page = request(
+                port, session.tlsFingerprintSha256, "GET", "/s/${session.token}", sid
+            )
+            assertEquals(200, page.code)
+            val finished = CountDownLatch(1)
+            instrumentation.runOnMainSync {
+                view = WebView(context).apply {
+                    // In this test only the app-rendered document executes. Hold the
+                    // batch runner below to make the two user actions deterministic.
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.blockNetworkLoads = true
+                    webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            finished.countDown()
+                        }
+                    }
+                    loadDataWithBaseURL(
+                        "https://sendpc-fixture.invalid/",
+                        String(page.body, StandardCharsets.UTF_8),
+                        "text/html", "UTF-8", null
+                    )
+                }
+            }
+            assertTrue("The browser document did not load", finished.await(20, TimeUnit.SECONDS))
+            val webView = requireNotNull(view)
+            val scenario =
+                """
+                window.__batchQa = 'pending';
+                (async function() {
+                  const names = [];
+                  const file = name => new File(['synthetic'], name);
+                  let settleFirst;
+                  runUploadBatch = files => {
+                    const name = files[0].name;
+                    names.push(name);
+                    queue.innerHTML = '';
+                    queueRow(files[0], 0, 1);
+                    if (name === 'first.txt') return new Promise(resolve => { settleFirst = resolve; });
+                    if (name === 'failed.txt') return Promise.reject(new Error('synthetic failure'));
+                    return Promise.resolve();
+                  };
+                  const first = uploadFiles([file('first.txt')]);
+                  await uploadFiles([file('second.txt')]);
+                  if (names.join(',') !== 'first.txt' ||
+                      queue.querySelector('.queueName').textContent !== 'first.txt' ||
+                      queue.querySelectorAll('button').length !== 2 ||
+                      !input.disabled || zone.getAttribute('aria-disabled') !== 'true' ||
+                      dropHint.textContent !== I.batchActive) {
+                    throw Error('active controls or batch changed');
+                  }
+                  settleFirst();
+                  await first;
+                  if (input.disabled || zone.hasAttribute('aria-disabled') ||
+                      dropHint.textContent !== defaultDropHint) throw Error('did not unlock after completion');
+                  try {
+                    await uploadFiles([file('failed.txt')]);
+                    throw Error('missing synthetic failure');
+                  } catch (e) {
+                    if (e.message !== 'synthetic failure') throw e;
+                  }
+                  if (input.disabled || zone.hasAttribute('aria-disabled')) {
+                    throw Error('did not unlock after failure');
+                  }
+                  await uploadFiles([file('second.txt')]);
+                  if (names.join(',') !== 'first.txt,failed.txt,second.txt') throw Error('retry blocked');
+                  window.__batchQa = 'PASS';
+                })().catch(e => { window.__batchQa = 'FAIL: ' + e.message; });
+                """.trimIndent()
+            instrumentation.runOnMainSync { webView.evaluateJavascript(scenario, null) }
+
+            val deadline = SystemClock.elapsedRealtime() + 10_000
+            var result: String?
+            do {
+                val evaluated = CountDownLatch(1)
+                result = null
+                instrumentation.runOnMainSync {
+                    webView.evaluateJavascript("window.__batchQa || 'pending'") { value ->
+                        result = value
+                        evaluated.countDown()
+                    }
+                }
+                assertTrue("Missing WebView callback", evaluated.await(5, TimeUnit.SECONDS))
+                if (result != "\"pending\"") break
+                SystemClock.sleep(30)
+            } while (SystemClock.elapsedRealtime() < deadline)
+            assertEquals("\"PASS\"", result)
+        } finally {
+            instrumentation.runOnMainSync { view?.destroy() }
             server.stop()
         }
     }

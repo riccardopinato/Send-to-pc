@@ -2060,6 +2060,7 @@ trustSaved:${jsQuoted("browser_trust_saved")},
 trustFailed:${jsQuoted("browser_trust_failed")},
 device:${jsQuoted("browser_device")},
 limit:${jsQuoted("browser_limit")},
+batchActive:${jsQuoted("browser_upload_batch_active")},
 summary:${jsQuoted("browser_summary")},
 summaryOk:${jsQuoted("browser_summary_ok")},
 filePosition:${jsQuoted("browser_file_position")},
@@ -2104,7 +2105,7 @@ htmlEscape(localized("browser_save_path")) +
 """</p>
 <label class="drop" id="dropZone" for="fileInput"><div class="dropTitle">""" +
 htmlEscape(localized("browser_drop")) +
-"""</div><div class="dropSub">""" +
+"""</div><div class="dropSub" id="dropHint">""" +
 htmlEscape(localized("browser_choose")) +
 """</div></label>
 <input id="fileInput" type="file" multiple>
@@ -2163,6 +2164,8 @@ htmlEscape(localized("browser_private_wifi")) +
 """ + browserI18n + """
 const input=document.getElementById('fileInput');
 const zone=document.getElementById('dropZone');
+const dropHint=document.getElementById('dropHint');
+const defaultDropHint=dropHint.textContent;
 const progress=document.getElementById('progress');
 const bar=document.getElementById('bar');
 const status=document.getElementById('status');
@@ -2176,6 +2179,7 @@ const CHUNK_SIZE=4*1024*1024;
 const HASH_CLIENT_LIMIT=32*1024*1024;
 const MAX_BROWSER_FILES=100;
 const uploadStates=new Map();
+let uploadBatchActive=false;
 
 function humanBytes(v){
   if(v<1024)return v+' B';
@@ -2485,7 +2489,27 @@ async function uploadResumable(file,row){
 
 async function uploadFiles(files){
   if(files.length===0)return;
+  if(uploadBatchActive){
+    status.textContent=I.batchActive;
+    return;
+  }
 
+  uploadBatchActive=true;
+  input.disabled=true;
+  zone.setAttribute('aria-disabled','true');
+  dropHint.textContent=I.batchActive;
+  try{
+    await runUploadBatch(files);
+  }finally{
+    uploadBatchActive=false;
+    input.disabled=false;
+    zone.removeAttribute('aria-disabled');
+    dropHint.textContent=defaultDropHint;
+  }
+}
+
+async function runUploadBatch(files){
+  bar.style.width='0%';
   const requestedCount=files.length;
   files=files.slice(0,MAX_BROWSER_FILES);
 
