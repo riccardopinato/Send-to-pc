@@ -189,3 +189,51 @@ Dopo la feature freeze e la chiusura dei blocker Store:
 4. Evidence Bundle;
 5. Final Certification;
 6. Store Ready.
+
+## Remote WebRTC — integration draft (2026-12-06)
+
+Status: **PR #58 DRAFT / INTEGRATION CI IN PROGRESS / PHYSICAL QA NOT VERIFIED**.
+Separate from the existing LAN release path and from the Play Store candidate.
+
+The existing PR #41 LAN PC-first QR feature has been integrated additively
+on the `main` source base rather than importing an obsolete conflicted
+Compose screen. Remote QR is a separate capability: browser generates a
+short-lived QR locally; Android debug scans and verifies origin, session,
+HMAC-SHA256 offer/answer fingerprints and exact SDP before DataChannel use.
+
+Unify the reviewed browser PR #54 and Android PR #55 implementations within
+a single PR #58, with no public signaling service or TURN provider. The
+staged v1 16-MiB reliable protocol remains separate from v2 streaming.
+Browser v2 has a bounded DataChannel + incremental hashing + OPFS partial
+journal; Android v2 has a dedicated private durable journal and a debug-only
+v2 DataChannel receiver **and** bounded Android SAF outbound sender.
+Browser and Android are each able to send v2 on debug, with incremental hashes,
+checkpoint acknowledgements, explicit pause/reselect and nonsecret resume IDs.
+The real emulator/Chromium test verified both v2 directions at sub-MiB sizes.
+Production UX, physical >1-GiB recovery and WAN connectivity are **NOT CERTIFIED**.
+
+The final integrated source SHA (once fixed) must pass: Node + QR security
+negative tests, Chromium v1+v2, Android unit/build/security, Android
+emulator↔Chromium authenticated v1+v2 using ephemeral private TURN and
+confirmation that `libjingle_peerconnection_so` is absent from slim/release.
+
+Remaining acceptance:
+- [#56](https://github.com/riccardopinato/Send-to-pc/issues/56):
+  optical QR on physical Android, independent Internet networks, WAN HTTPS
+  signaling and metered TURN under explicit operator approval.
+- [#57](https://github.com/riccardopinato/Send-to-pc/issues/57):
+  two-way >1 GiB streaming, interruption/process-restart recovery,
+  insufficient-disk and physical background QA.
+- [Remote Lab QA](pairing-service/REMOTE_LAB_QA.md):
+  exact-artifact acceptance and no false green certification.
+
+No automatic signed APK, Play release, public deployment or production merge
+is implied by a successful emulator run.
+
+### 2026-12-06 — Three independent evidence lanes consolidated
+
+- PR #58 QR/DTLS/v1/v2 input: exact-head run [47704116967](https://github.com/riccardopinato/Send-to-pc/actions/runs/47704116967): Android emulator ↔ real Chromium v1 + browser-to-native v2 PASS.
+- Browser resume control lane: [47704615625](https://github.com/riccardopinato/Send-to-pc/actions/runs/47704615625) PASS (33 Node tests, Chromium v1 and v2).
+- Native v2 outbound lane: [47704421159](https://github.com/riccardopinato/Send-to-pc/actions/runs/47704421159) PASS; real Android→Chromium 327,935 bytes and Chromium→Android 262,183 bytes over the same authenticated CI peer.
+- These are historical **lane** proof. The new unified PR #58 commit must pass the complete matrix again.
+- Do not interpret the configured **8-GiB limit** or synthetic 4-GiB offset test as a verified gigabyte-scale physical transfer.
