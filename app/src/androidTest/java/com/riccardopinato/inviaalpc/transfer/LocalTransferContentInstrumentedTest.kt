@@ -10,6 +10,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -135,11 +136,63 @@ class LocalTransferContentInstrumentedTest {
             val received = context.contentResolver.openInputStream(savedUri!!)!!
                 .use { it.readBytes() }
             assertArrayEquals(bytes, received)
+            // A cancel crossing a lost final ACK cannot discard the committed
+            // receipt. Otherwise the next attempt creates a duplicate file.
+            fun cancel(id: String): Boolean {
+                val result = request(
+                    port, session.tlsFingerprintSha256, "POST",
+                    "/upload/cancel/${session.token}", sid,
+                    mapOf("Content-Type" to "application/x-www-form-urlencoded"),
+                    "uploadId=$id".toByteArray()
+                )
+                assertEquals(200, result.code)
+                return JSONObject(String(result.body)).getBoolean("ok")
+            }
+            assertTrue("A completed upload is not cancellable", !cancel(uploadId))
+            val recovered = request(port, session.tlsFingerprintSha256, "GET",
+                "/upload/status/${session.token}/$uploadId", sid)
+            assertEquals(200, recovered.code)
+            assertEquals(finishedJson.getString("sha256"),
+                JSONObject(String(recovered.body)).getString("sha256"))
             // A retry after final ACK must not create another history entry.
             assertEquals(200, upload(1234, bytes.copyOfRange(1234, bytes.size)).code)
             assertEquals(1, manager.history.value.count {
                 it.fileName == "resumed-${uploadId}.bin"
             })
+
+            fun startPartial(partialId: String): Response = request(
+                port, session.tlsFingerprintSha256, "POST", target, sid,
+                mapOf(
+                    "X-Upload-Id" to partialId,
+                    "X-File-Size" to bytes.size.toString(),
+                    "X-Chunk-Offset" to "0",
+                    "X-File-Name" to "partial-$partialId.bin"
+                ), bytes.copyOfRange(0, 512)
+            )
+            val partialId = UUID.randomUUID().toString()
+            assertEquals(200, startPartial(partialId).code)
+            assertTrue(cancel(partialId))
+            val removed = request(port, session.tlsFingerprintSha256, "GET",
+                "/upload/status/${session.token}/$partialId", sid)
+            assertEquals(404, removed.code)
+            assertEquals("upload_not_found", JSONObject(String(removed.body)).getString("error"))
+
+            // Simulate provider eviction of this test's own non-public row.
+            // A second delete returns zero, not proof that the partial exists.
+            val evictedId = UUID.randomUUID().toString()
+            assertEquals(200, startPartial(evictedId).code)
+            val prefs = context.getSharedPreferences("resumable_uploads", Context.MODE_PRIVATE)
+            val records = JSONArray(requireNotNull(prefs.getString("uploads", null)))
+            val pending = (0 until records.length()).map { records.getJSONObject(it) }
+                .single { it.getString("id") == evictedId }
+            assertTrue(!pending.getBoolean("completed"))
+            val pendingUri = Uri.parse(pending.getString("uri"))
+            assertEquals(1, context.contentResolver.delete(pendingUri, null, null))
+            assertTrue("An absent partial must not leave a stale offset", cancel(evictedId))
+            val missing = request(port, session.tlsFingerprintSha256, "GET",
+                "/upload/status/${session.token}/$evictedId", sid)
+            assertEquals(404, missing.code)
+            assertEquals(0L, JSONObject(String(missing.body)).getLong("received"))
         } finally {
             server.stop()
             savedUri?.let { context.contentResolver.delete(it, null, null) }
@@ -283,14 +336,36 @@ class LocalTransferContentInstrumentedTest {
                   let resumed;
                   let cancelArrived;
                   let cancelGate;
-                  window.fetch = async path => {
+                  let probes = 0;
+                  let signalPause;
+                  const response = (id, received) => ({
+                    id, received, total: CHUNK_SIZE+1, completed: received === CHUNK_SIZE+1,
+                    sha256: received === CHUNK_SIZE+1 ? checksumDigest : null
+                  });
+                  window.fetch = async (path,options) => {
                     if (path.startsWith('/upload/status/')) {
-                      if (qaMode === 'finalAck' && finalAckLost) {
-                        return {ok:true,json:async()=>({
-                          received:CHUNK_SIZE+1,completed:true,sha256:checksumDigest
-                        })};
+                      probes++;
+                      const id = path.split('/').pop();
+                      if (qaMode === 'invalidOffset') return {ok:true,json:async()=>response(id,-1)};
+                      if (qaMode === 'wrongId') return {ok:true,json:async()=>response('other',CHUNK_SIZE+1)};
+                      if (qaMode === 'staleSession') return {status:404,json:async()=>{throw SyntaxError('HTML')}};
+                      if (qaMode === 'cancelProbe') {
+                        return new Promise((resolve,reject)=>{
+                          options.signal.addEventListener('abort',()=>reject(Error('aborted')));
+                          queue.querySelector('button.cancel').click();
+                        });
                       }
-                      return {status:404};
+                      if (qaMode === 'pauseProbe' && probes === 2) {
+                        queue.querySelector('button').click();
+                        signalPause();
+                        return {ok:true,json:async()=>response(id,CHUNK_SIZE)};
+                      }
+                      if (qaMode === 'probeLost' && probes === 2) throw TypeError('offline');
+                      if ((qaMode === 'finalAck' && finalAckLost) ||
+                          (qaMode === 'probeLost' && probes === 3) || qaMode === 'already') {
+                        return {ok:true,json:async()=>response(id,CHUNK_SIZE+1)};
+                      }
+                      return {status:404,json:async()=>({error:'upload_not_found',received:0})};
                     }
                     if (path.startsWith('/upload/cancel/') && cancelGate) {
                       cancelArrived();
@@ -306,6 +381,16 @@ class LocalTransferContentInstrumentedTest {
                       const offset = Number(this.headers['X-Chunk-Offset']);
                       offsets.push(offset);
                       if (offset > 0) {
+                        if ((qaMode === 'probeLost' || qaMode === 'pauseProbe') && offsets.length === 2) {
+                          this.onerror();
+                          return;
+                        }
+                        if (qaMode === 'pauseProbe') {
+                          this.status = 200;
+                          this.responseText = JSON.stringify(response(this.headers['X-Upload-Id'], CHUNK_SIZE+1));
+                          this.onload();
+                          return;
+                        }
                         if (qaMode === 'finalAck' || qaMode === 'cancelBackoff') {
                           finalAckLost = qaMode === 'finalAck';
                           this.onerror();
@@ -316,7 +401,7 @@ class LocalTransferContentInstrumentedTest {
                         this.responseText = '{"error":"hash_mismatch"}';
                       } else {
                         this.status = 200;
-                        this.responseText = JSON.stringify({received:CHUNK_SIZE});
+                        this.responseText = JSON.stringify(response(this.headers['X-Upload-Id'],CHUNK_SIZE));
                       }
                       this.onload();
                     }
@@ -378,6 +463,46 @@ class LocalTransferContentInstrumentedTest {
                   await secondRun;
                   if (input.disabled || queue.querySelector('.queueMeta').textContent !== I.cancelled) {
                     throw Error('cancel did not settle the batch');
+                  }
+                  // Loss of the final ACK *and* the first status response must
+                  // not replay a payload at a stale offset.
+                  resumed = null;
+                  cancelGate = null;
+                  qaMode = 'probeLost';
+                  probes = offsets.length = 0;
+                  await uploadFiles([checksumFile]);
+                  if (probes !== 3 || offsets.join(',') !== '0,'+CHUNK_SIZE ||
+                      !queue.querySelector('.queueMeta').textContent.startsWith(I.completed)) {
+                    throw Error('blind retry after lost status: '+offsets.join(','));
+                  }
+
+                  qaMode = 'pauseProbe';
+                  probes = offsets.length = 0;
+                  const pauseSeen = new Promise(resolve => { signalPause = resolve; });
+                  const pausedRun = uploadFiles([checksumFile]);
+                  await pauseSeen;
+                  await new Promise(resolve => setTimeout(resolve,0));
+                  if (!input.disabled || offsets.length !== 2 ||
+                      !queue.querySelector('.queueMeta').textContent.startsWith(I.paused)) {
+                    throw Error('pause ignored during reconnection');
+                  }
+                  queue.querySelector('button').click();
+                  await pausedRun;
+                  if (offsets.join(',') !== '0,'+CHUNK_SIZE+','+CHUNK_SIZE ||
+                      !queue.querySelector('.queueMeta').textContent.startsWith(I.completed)) {
+                    throw Error('resume did not use receiver offset');
+                  }
+
+                  for (const mode of ['invalidOffset','wrongId','staleSession','cancelProbe','already']) {
+                    qaMode = mode;
+                    probes = offsets.length = 0;
+                    await uploadFiles([checksumFile]);
+                    const label = mode === 'cancelProbe' ? I.cancelled :
+                      (mode === 'already' ? I.alreadyCompleted : I.notTransferred);
+                    if (offsets.length || probes !== 1 || input.disabled ||
+                        !queue.querySelector('.queueMeta').textContent.startsWith(label)) {
+                      throw Error('invalid upload state: '+mode);
+                    }
                   }
                   window.__batchQa = 'PASS';
                 })().catch(e => { window.__batchQa = 'FAIL: ' + e.message; });
