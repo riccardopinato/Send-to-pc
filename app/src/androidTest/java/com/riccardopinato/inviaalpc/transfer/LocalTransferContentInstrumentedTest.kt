@@ -10,6 +10,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -159,8 +160,7 @@ class LocalTransferContentInstrumentedTest {
                 it.fileName == "resumed-${uploadId}.bin"
             })
 
-            val partialId = UUID.randomUUID().toString()
-            val partial = request(
+            fun startPartial(partialId: String): Response = request(
                 port, session.tlsFingerprintSha256, "POST", target, sid,
                 mapOf(
                     "X-Upload-Id" to partialId,
@@ -169,12 +169,30 @@ class LocalTransferContentInstrumentedTest {
                     "X-File-Name" to "partial-$partialId.bin"
                 ), bytes.copyOfRange(0, 512)
             )
-            assertEquals(200, partial.code)
+            val partialId = UUID.randomUUID().toString()
+            assertEquals(200, startPartial(partialId).code)
             assertTrue(cancel(partialId))
             val removed = request(port, session.tlsFingerprintSha256, "GET",
                 "/upload/status/${session.token}/$partialId", sid)
             assertEquals(404, removed.code)
             assertEquals("upload_not_found", JSONObject(String(removed.body)).getString("error"))
+
+            // Simulate provider eviction of this test's own non-public row.
+            // A second delete returns zero, not proof that the partial exists.
+            val evictedId = UUID.randomUUID().toString()
+            assertEquals(200, startPartial(evictedId).code)
+            val prefs = context.getSharedPreferences("resumable_uploads", Context.MODE_PRIVATE)
+            val records = JSONArray(requireNotNull(prefs.getString("uploads", null)))
+            val pending = (0 until records.length()).map { records.getJSONObject(it) }
+                .single { it.getString("id") == evictedId }
+            assertTrue(!pending.getBoolean("completed"))
+            val pendingUri = Uri.parse(pending.getString("uri"))
+            assertEquals(1, context.contentResolver.delete(pendingUri, null, null))
+            assertTrue("An absent partial must not leave a stale offset", cancel(evictedId))
+            val missing = request(port, session.tlsFingerprintSha256, "GET",
+                "/upload/status/${session.token}/$evictedId", sid)
+            assertEquals(404, missing.code)
+            assertEquals(0L, JSONObject(String(missing.body)).getLong("received"))
         } finally {
             server.stop()
             savedUri?.let { context.contentResolver.delete(it, null, null) }

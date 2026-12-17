@@ -291,15 +291,30 @@ class ResumableUploadStore(
         // Keep the readable receipt: retrying that file must not create a copy.
         if (record.completed) return false
 
-        val removed = runCatching {
-            resolver.delete(Uri.parse(record.uri), null, null)
-        }.getOrNull()
-        if (removed != 1) return false
+        val uri = Uri.parse(record.uri)
+        when (runCatching { resolver.delete(uri, null, null) }.getOrNull()) {
+            1 -> Unit
+            0 -> if (!missingPartial(uri)) return false
+            else -> return false
+        }
 
         records.remove(uploadId)
         persist()
         return true
     }
+
+    // Zero rows deleted is ambiguous. Only an empty cursor for this exact
+    // item (including pending rows) confirms absence. Retain the checkpoint
+    // on a null cursor, permission failure or other provider exception.
+    @Suppress("DEPRECATION") // setIncludePending also works on minSdk 29.
+    private fun missingPartial(uri: Uri): Boolean =
+        runCatching {
+            resolver.query(
+                MediaStore.setIncludePending(uri),
+                arrayOf(MediaStore.Downloads._ID),
+                null, null, null
+            )?.use { it.count == 0 }
+        }.getOrNull() == true
 
     @Synchronized
     fun cleanupOld(
