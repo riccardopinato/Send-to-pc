@@ -331,6 +331,10 @@ internal fun SettingsScreen(
         }
 
         item {
+            SmartConnectionSettingsCard()
+        }
+
+        item {
             Card(
                 modifier =
                     Modifier.fillMaxWidth()

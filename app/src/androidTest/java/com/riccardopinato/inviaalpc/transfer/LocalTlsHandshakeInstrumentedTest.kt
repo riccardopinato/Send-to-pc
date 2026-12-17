@@ -5,6 +5,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.net.InetAddress
+import java.security.KeyStore
+import java.security.Signature
+import java.security.PrivateKey
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.concurrent.Executors
@@ -24,7 +27,48 @@ import javax.net.ssl.X509TrustManager
 class LocalTlsHandshakeInstrumentedTest {
 
     @Test
-    fun androidKeystoreCertificateCompletesTls12Handshake() {
+    fun keystoreV3AllowsRawEcdsaTlsSignature() {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val identity = LocalTlsIdentity()
+        val key = store.getKey("send_to_pc_local_tls_v3", null) as PrivateKey
+        val certificate = store.getCertificate("send_to_pc_local_tls_v3") as X509Certificate
+        assertEquals(
+            identity.certificateFingerprintSha256,
+            LocalTlsIdentity.sha256Fingerprint(certificate)
+        )
+        val challenge = ByteArray(32) { it.toByte() }
+        val signature = Signature.getInstance("NONEwithECDSA").apply {
+            initSign(key)
+            update(challenge)
+        }.sign()
+        val verified = Signature.getInstance("NONEwithECDSA").apply {
+            initVerify(certificate.publicKey)
+            update(challenge)
+        }.verify(signature)
+        org.junit.Assert.assertTrue("Android Keystore raw ECDSA signature rejected", verified)
+    }
+
+    @Test
+    fun keystoreCertificateRemainsStableAcrossIdentityReloads() {
+        val first = LocalTlsIdentity()
+        val second = LocalTlsIdentity()
+        assertEquals(first.certificateFingerprintSha256, second.certificateFingerprintSha256)
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val certificate = store.getCertificate("send_to_pc_local_tls_v3") as X509Certificate
+        certificate.checkValidity()
+        assertEquals("EC", certificate.publicKey.algorithm)
+        assertEquals(first.certificateFingerprintSha256, LocalTlsIdentity.sha256Fingerprint(certificate))
+    }
+
+    @Test
+    fun androidKeystoreCertificateCompletesTls13Handshake() =
+        verifyHandshake("TLSv1.3")
+
+    @Test
+    fun androidKeystoreCertificateCompletesTls12Handshake() =
+        verifyHandshake("TLSv1.2")
+
+    private fun verifyHandshake(protocol: String) {
         val identity = LocalTlsIdentity()
         val expected = identity.certificateFingerprintSha256
         val executor = Executors.newSingleThreadExecutor()
@@ -65,13 +109,17 @@ class LocalTlsHandshakeInstrumentedTest {
                 val context = SSLContext.getInstance("TLS")
                 context.init(null, arrayOf(verifier), null)
                 (context.socketFactory.createSocket(
-                    InetAddress.getLoopbackAddress(),
+                    InetAddress.getByName("127.0.0.1"),
                     server.localPort
                 ) as SSLSocket).use { client ->
                     client.soTimeout = 8_000
-                    client.enabledProtocols = arrayOf("TLSv1.2")
+                    org.junit.Assert.assertTrue(
+                        "Missing $protocol on Android emulator",
+                        protocol in client.supportedProtocols
+                    )
+                    client.enabledProtocols = arrayOf(protocol)
                     client.startHandshake()
-                    assertEquals("TLSv1.2", client.session.protocol)
+                    assertEquals(protocol, client.session.protocol)
                     val chain = client.session.peerCertificates
                     assertEquals(
                         expected,
@@ -80,7 +128,7 @@ class LocalTlsHandshakeInstrumentedTest {
                         )
                     )
                 }
-                assertEquals("TLSv1.2", accepted.get(8, TimeUnit.SECONDS))
+                assertEquals(protocol, accepted.get(8, TimeUnit.SECONDS))
             } finally {
                 executor.shutdownNow()
             }

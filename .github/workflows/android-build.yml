@@ -71,6 +71,9 @@ jobs:
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest --stacktrace
 
+      - name: Compile AndroidKeyStore TLS instrumentation tests
+        run: ./gradlew assembleDebugAndroidTest --stacktrace
+
       - name: Run Android lint
         run: ./gradlew lintSlim --stacktrace
 
