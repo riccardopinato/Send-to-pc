@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Localhost HTTP is permitted ONLY in debug instrumentation, behind adb
+         reverse. The production/release manifest remains HTTPS-only. -->
+    <application android:usesCleartextTraffic="true"/>
+</manifest>

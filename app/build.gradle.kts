@@ -216,6 +216,10 @@ dependencies {
     implementation("androidx.compose.material3:material3")
 
 
+    // Staging only: native WebRTC is NOT included in release/slim APKs.
+    // Promote only after Android ↔ Chromium runtime, security and APK-size QA.
+    debugImplementation("io.github.webrtc-sdk:android:150.7871.09")
+
     implementation("com.google.zxing:core:3.5.4")
 
     implementation("com.google.android.libraries.ads.mobile.sdk:ads-mobile-sdk:1.5.0")
