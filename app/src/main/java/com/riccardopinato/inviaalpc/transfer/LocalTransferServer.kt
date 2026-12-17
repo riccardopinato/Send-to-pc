@@ -134,27 +134,33 @@ class LocalTransferServer(
                 scope.launch {
                     try {
                         handleClient(client)
+                    } catch (error: Exception) {
+                        if (running.get()) {
+                            TlsHealthProbe.recordServerFailure(error)
+                            Log.e(TAG, "Uncaught TLS client handling failure", error)
+                        }
                     } finally {
                         clientSlots.release()
                     }
                 }
-            } catch (_: Exception) {
+            } catch (error: Exception) {
                 if (!running.get()) return
+                TlsHealthProbe.recordServerFailure(error)
+                Log.e(TAG, "TLS accept loop failed", error)
             }
         }
     }
 
     private fun handleClient(socket: Socket) {
         socket.use { client ->
-            // Force TLS negotiation before reading or writing HTTP. A TCP
-            // connection alone does not mean that the HTTPS server is usable.
-            val tlsSocket = client as? SSLSocket
+            val sslSocket = client as? SSLSocket
                 ?: error("Local transfer listener accepted a non-TLS socket")
             try {
-                tlsSocket.startHandshake()
-            } catch (error: IOException) {
-                // In particular, never attempt to write an HTTP error response
-                // over a socket whose TLS handshake has failed.
+                sslSocket.startHandshake()
+            } catch (error: Exception) {
+                // A TLS provider can also surface Keystore/runtime errors.
+                // Keep those visible instead of silently closing the socket.
+                TlsHealthProbe.recordServerFailure(error)
                 Log.e(TAG, "Incoming TLS handshake failed", error)
                 return
             }
@@ -245,8 +251,11 @@ class LocalTransferServer(
                 Log.w(TAG, "Local HTTP request failed", error)
                 runCatching {
                     sendJson(output, 400, """{"error":"bad_request"}""")
-                    output.flush()
                 }
+            } finally {
+                // In particular, 421/403/503/410 responses return early
+                // before route() and must still reach the browser.
+                runCatching { output.flush() }
             }
         }
     }
@@ -261,6 +270,40 @@ class LocalTransferServer(
         val path = request.path
 
         when {
+            request.method == "GET" && path == "/" -> {
+                if (isAuthenticated(request)) {
+                    redirectToSession(
+                        output = output,
+                        session = session
+                    )
+                } else if (
+                    !tryTrustedRootAccess(
+                        request = request,
+                        output = output,
+                        session = session
+                    )
+                ) {
+                    sendHtml(
+                        output,
+                        200,
+                        localized("browser_quick"),
+                        quickCodePage()
+                    )
+                }
+            }
+
+            request.method == "POST" &&
+                path == "/quick-auth" -> {
+
+                authenticateQuick(
+                    request = request,
+                    input = input,
+                    output = output,
+                    clientAddress = clientAddress,
+                    session = session
+                )
+            }
+
             request.method == "GET" && path == "/s/" + session.token -> {
                 if (isAuthenticated(request)) {
                     sessionManager.updateStatus(TransferStatus.CONNECTED)
@@ -395,6 +438,148 @@ class LocalTransferServer(
                 )
             }
         }
+    }
+
+    private fun authenticateQuick(
+        request: HttpRequest,
+        input: InputStream,
+        output: OutputStream,
+        clientAddress: String,
+        session: TransferSession
+    ) {
+        val length =
+            request.contentLength
+                .coerceAtMost(4096L)
+                .toInt()
+
+        val body =
+            readExact(
+                input,
+                length
+            ).toString(
+                StandardCharsets.UTF_8
+            )
+
+        val suppliedCode =
+            parseUrlEncoded(
+                body
+            )["code"].orEmpty()
+
+        val valid =
+            SessionSecurity
+                .validateQuickCode(
+                    clientKey = clientAddress,
+                    expectedCode = session.quickCode,
+                    suppliedCode = suppliedCode
+                )
+
+        if (!valid) {
+            sendHtml(
+                output,
+                401,
+                localized("browser_wrong_code"),
+                quickCodePage(
+                    localized("browser_wrong_code")
+                )
+            )
+            return
+        }
+
+        val sid = SessionSecurity.generateToken()
+        authenticatedSessions[sid] =
+            System.currentTimeMillis() +
+                AUTH_SESSION_MS
+
+        sessionManager.updateStatus(
+            TransferStatus.CONNECTED
+        )
+
+        redirectToSession(
+            output = output,
+            session = session,
+            sessionId = sid
+        )
+    }
+
+    private fun tryTrustedRootAccess(
+        request: HttpRequest,
+        output: OutputStream,
+        session: TransferSession
+    ): Boolean {
+        val rawToken =
+            cookieValue(
+                request,
+                TRUSTED_COOKIE
+            ).orEmpty()
+
+        if (rawToken.isBlank()) {
+            return false
+        }
+
+        val trusted =
+            trustedDeviceStore
+                .validateAndRotate(
+                    rawToken
+                )
+                ?: return false
+
+        val sid = SessionSecurity.generateToken()
+
+        authenticatedSessions[sid] =
+            System.currentTimeMillis() +
+                AUTH_SESSION_MS
+
+        sessionManager.updateStatus(
+            TransferStatus.CONNECTED
+        )
+
+        redirectToSession(
+            output = output,
+            session = session,
+            sessionId = sid,
+            trustedToken = trusted.second
+        )
+
+        return true
+    }
+
+    private fun redirectToSession(
+        output: OutputStream,
+        session: TransferSession,
+        sessionId: String? = null,
+        trustedToken: String? = null
+    ) {
+        writeStatus(
+            output,
+            303,
+            "See Other"
+        )
+        writeHeader(
+            output,
+            "Location",
+            "/s/" + session.token
+        )
+
+        sessionId?.let {
+            writeHeader(
+                output,
+                "Set-Cookie",
+                sessionCookie(it)
+            )
+        }
+
+        trustedToken?.let {
+            writeHeader(
+                output,
+                "Set-Cookie",
+                trustedCookie(it)
+            )
+        }
+
+        securityHeaders(output)
+        writeHeader(output, "Content-Length", "0")
+        writeHeader(output, "Connection", "close")
+        endHeaders(output)
     }
 
     private fun authenticate(
@@ -1140,6 +1325,9 @@ class LocalTransferServer(
                 ?.trim()
                 ?.lowercase(Locale.ROOT)
 
+        val chunkStartedAtMillis =
+            System.currentTimeMillis()
+
         try {
             val status =
                 resumableUploadStore.writeChunk(
@@ -1163,7 +1351,20 @@ class LocalTransferServer(
                         status.receivedBytes,
                     totalBytes =
                         status.totalBytes,
-                    bytesPerSecond = 0L,
+                    bytesPerSecond =
+                        TransferReliabilityPolicy
+                            .bytesPerSecond(
+                                transferredBytes =
+                                    (
+                                        status.receivedBytes -
+                                            offset
+                                        ).coerceAtLeast(0L),
+                                elapsedMillis =
+                                    (
+                                        System.currentTimeMillis() -
+                                            chunkStartedAtMillis
+                                        ).coerceAtLeast(1L)
+                            ),
                     direction =
                         TransferDirection.PC_TO_PHONE
                 )
@@ -1180,7 +1381,9 @@ class LocalTransferServer(
                     contentUri =
                         status.contentUri,
                     mimeType =
-                        status.mimeType
+                        status.mimeType,
+                    completionKey =
+                        "upload:" + uploadId
                 )
             }
 
@@ -1570,6 +1773,75 @@ class LocalTransferServer(
         return if (offset == length) result else result.copyOf(offset)
     }
 
+    private fun quickCodePage(
+        error: String? = null
+    ): String {
+        val language =
+            AppLanguageStore.current(
+                context
+            )
+
+        val errorHtml =
+            error
+                ?.let {
+                    "<div class=\"error\">" +
+                        htmlEscape(it) +
+                        "</div>"
+                }
+                .orEmpty()
+
+        val appName =
+            htmlEscape(
+                localized("app_name")
+            )
+
+        val title =
+            htmlEscape(
+                localized("browser_quick")
+            )
+
+        val hint =
+            htmlEscape(
+                localized(
+                    "browser_quick_code_hint"
+                )
+            )
+
+        val connect =
+            htmlEscape(
+                localized("browser_connect")
+            )
+
+        return """<!doctype html>
+<html lang="${language.code}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>""" + appName + """</title>
+<style>
+:root{--primary:#4f63f2;--primary-soft:#e9ecff;--text:#17181d;--muted:#6c7180;--surface:#fff;--line:#dde1eb;--danger:#b3261e}
+*{box-sizing:border-box}body{margin:0;font-family:Inter,ui-sans-serif,system-ui,-apple-system,sans-serif;background:radial-gradient(circle at top,#eef0ff 0,#f7f8fc 42%,#f7f8fc 100%);color:var(--text);min-height:100vh;display:grid;place-items:center;padding:24px}
+.card{width:min(440px,100%);background:var(--surface);padding:34px;border:1px solid rgba(79,99,242,.08);border-radius:30px;box-shadow:0 24px 70px rgba(37,48,112,.12)}
+.card:before{content:"";display:block;width:52px;height:52px;border-radius:17px;background:var(--primary);margin-bottom:22px;box-shadow:inset 0 0 0 13px var(--primary-soft)}
+h1{margin:0 0 8px;font-size:30px;letter-spacing:-.03em}.muted{color:var(--muted);line-height:1.5}.code{width:100%;font-size:28px;font-weight:850;letter-spacing:6px;text-align:center;text-transform:uppercase;padding:17px;border:2px solid var(--line);border-radius:19px;margin:20px 0;outline:none;background:#fbfbfe;color:var(--text)}.code:focus{border-color:var(--primary);box-shadow:0 0 0 4px rgba(79,99,242,.11)}
+button{width:100%;border:0;border-radius:17px;padding:15px;background:var(--primary);color:white;font-size:16px;font-weight:800;cursor:pointer;box-shadow:0 10px 24px rgba(79,99,242,.22)}.error{background:#fff0ef;color:var(--danger);padding:12px;border-radius:14px;margin-top:12px}
+@media(prefers-color-scheme:dark){:root{--text:#e7e7ef;--muted:#b4b6c2;--surface:#191a21;--line:#3b3e49}.card{border-color:#2c2e39}.code{background:#20212a;color:#fff}body{background:radial-gradient(circle at top,#22274a 0,#111217 42%,#111217 100%)}}
+</style>
+</head>
+<body>
+<div class="card">
+<h1>""" + title + """</h1>
+<p class="muted">""" + hint + """</p>
+""" + errorHtml + """
+<form method="post" action="/quick-auth">
+<input class="code" name="code" type="text" maxlength="9" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" autofocus required>
+<button type="submit">""" + connect + """</button>
+</form>
+</div>
+</body>
+</html>"""
+    }
+
     private fun pinPage(
         token: String,
         error: String? = null
@@ -1778,6 +2050,7 @@ notTransferred:${jsQuoted("browser_not_transferred")},
 alreadyCompleted:${jsQuoted("browser_already_completed")},
 resumedFrom:${jsQuoted("browser_resumed_from")},
 integrity:${jsQuoted("browser_integrity_verified")},
+integrityFailed:${jsQuoted("browser_integrity_failed")},
 hashSkipped:${jsQuoted("browser_hash_skipped")},
 copied:${jsQuoted("browser_copied")},
 copyManual:${jsQuoted("browser_copy_manual")},
@@ -1788,6 +2061,7 @@ trustSaved:${jsQuoted("browser_trust_saved")},
 trustFailed:${jsQuoted("browser_trust_failed")},
 device:${jsQuoted("browser_device")},
 limit:${jsQuoted("browser_limit")},
+batchActive:${jsQuoted("browser_upload_batch_active")},
 summary:${jsQuoted("browser_summary")},
 summaryOk:${jsQuoted("browser_summary_ok")},
 filePosition:${jsQuoted("browser_file_position")},
@@ -1832,7 +2106,7 @@ htmlEscape(localized("browser_save_path")) +
 """</p>
 <label class="drop" id="dropZone" for="fileInput"><div class="dropTitle">""" +
 htmlEscape(localized("browser_drop")) +
-"""</div><div class="dropSub">""" +
+"""</div><div class="dropSub" id="dropHint">""" +
 htmlEscape(localized("browser_choose")) +
 """</div></label>
 <input id="fileInput" type="file" multiple>
@@ -1891,6 +2165,8 @@ htmlEscape(localized("browser_private_wifi")) +
 """ + browserI18n + """
 const input=document.getElementById('fileInput');
 const zone=document.getElementById('dropZone');
+const dropHint=document.getElementById('dropHint');
+const defaultDropHint=dropHint.textContent;
 const progress=document.getElementById('progress');
 const bar=document.getElementById('bar');
 const status=document.getElementById('status');
@@ -1904,6 +2180,7 @@ const CHUNK_SIZE=4*1024*1024;
 const HASH_CLIENT_LIMIT=32*1024*1024;
 const MAX_BROWSER_FILES=100;
 const uploadStates=new Map();
+let uploadBatchActive=false;
 
 function humanBytes(v){
   if(v<1024)return v+' B';
@@ -2037,15 +2314,24 @@ function waitWhilePaused(state,row){
 }
 
 async function cancelRemote(uploadId){
+  // Keep the batch lock until the cancel request settles, without waiting
+  // indefinitely on a Wi-Fi interruption. Remote cleanup is best effort.
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),5000);
   try{
     await fetch('/upload/cancel/""" +
             session.token +
             """',{
       method:'POST',
       headers:{'Content-Type':'application/x-www-form-urlencoded'},
-      body:'uploadId='+encodeURIComponent(uploadId)
+      body:'uploadId='+encodeURIComponent(uploadId),
+      signal:controller.signal
     });
-  }catch(e){}
+  }catch(e){
+    // Local cancel does not prove that the receiver removed a pending file.
+  }finally{
+    clearTimeout(timeout);
+  }
 }
 
 function uploadChunk(file,state,row,expectedHash){
@@ -2083,6 +2369,11 @@ function uploadChunk(file,state,row,expectedHash){
       let data={};
       try{data=JSON.parse(xhr.responseText||'{}')}catch(e){}
 
+      if(xhr.status===409 && data.error==='hash_mismatch'){
+        reject(new Error('hash_mismatch'));
+        return;
+      }
+
       if(xhr.status===409 && typeof data.received==='number'){
         state.offset=data.received;
         resolve({retry:true});
@@ -2113,14 +2404,35 @@ async function uploadResumable(file,row){
   const state={
     uploadId,
     file,
-    offset:Math.min(Number(remote.received||0),file.size),
+    offset:0,
     paused:false,
     cancelled:false,
+    cancelRequest:null,
     xhr:null
   };
   uploadStates.set(uploadId,state);
 
+  let confirmed=null;
+
+  function checkCancelled(){
+    if(state.cancelled)throw new Error('cancelled');
+  }
+
+  function applyRemote(receipt){
+    const received=receipt.received;
+    if(!Number.isSafeInteger(received)||received<0||received>file.size)return;
+    state.offset=received;
+    if(receipt.completed===true&&received===file.size)confirmed=receipt;
+  }
+
+  function verifyCompleted(receipt){
+    if(receipt.completed!==true||receipt.received!==file.size)throw new Error('not_completed');
+    if(expectedHash&&receipt.sha256!==expectedHash)throw new Error('hash_mismatch');
+  }
+
+  applyRemote(remote);
   if(remote.completed){
+    verifyCompleted(remote);
     row.meta.textContent=I.alreadyCompleted+' • '+humanBytes(file.size);
     row.meta.className='queueMeta queueOk';
     row.pause.disabled=true;
@@ -2136,84 +2448,108 @@ async function uploadResumable(file,row){
     if(state.paused && state.xhr)state.xhr.abort();
   };
 
-  row.cancel.onclick=async()=>{
-    if(state.cancelled)return;
+  row.cancel.onclick=()=>{
+    if(state.cancelled)return state.cancelRequest;
     state.cancelled=true;
-    if(state.xhr)state.xhr.abort();
-    await cancelRemote(uploadId);
-    row.meta.textContent=I.cancelled;
-    row.meta.className='queueMeta queueErr';
     row.pause.disabled=true;
     row.cancel.disabled=true;
+    state.cancelRequest=cancelRemote(uploadId);
+    if(state.xhr)state.xhr.abort();
+    return state.cancelRequest;
   };
 
   if(state.offset>0){
     row.meta.textContent=fmt(I.resumedFrom,humanBytes(state.offset))+' • '+Math.round(state.offset/file.size*100)+'%';
   }
 
-  let finalData=remote;
+  try{
+    while(state.offset<file.size){
+      await waitWhilePaused(state,row);
+      checkCancelled();
 
-  while(state.offset<file.size){
-    await waitWhilePaused(state,row);
-    if(state.cancelled)throw new Error('cancelled');
+      let attempt=0;
+      let done=false;
 
-    let attempt=0;
-    let done=false;
-
-    while(!done){
-      try{
-        finalData=await uploadChunk(file,state,row,expectedHash);
-        if(finalData.retry===true){
-          attempt++;
-          if(attempt>4)throw new Error('offset_loop');
-          continue;
-        }
-        done=true;
-      }catch(e){
-        if(e.message==='cancelled')throw e;
-        if(e.message==='paused'){
-          await waitWhilePaused(state,row);
-          remote=await fetchUploadStatus(uploadId);
-          state.offset=Math.min(Number(remote.received||state.offset),file.size);
-          done=true;
-          continue;
-        }
-
-        attempt++;
-        if(attempt>4)throw e;
-
-        row.meta.textContent=I.reconnecting+' '+attempt+'/4...';
-        await new Promise(r=>setTimeout(r,800*attempt));
-
+      while(!done&&state.offset<file.size){
+        checkCancelled();
         try{
-          remote=await fetchUploadStatus(uploadId);
-          state.offset=Math.min(Number(remote.received||state.offset),file.size);
-        }catch(ignore){}
+          const reply=await uploadChunk(file,state,row,expectedHash);
+          checkCancelled();
+          if(reply.retry===true){
+            attempt++;
+            if(attempt>4)throw new Error('offset_loop');
+            continue;
+          }
+          done=true;
+        }catch(e){
+          checkCancelled();
+          if(e.message==='hash_mismatch')throw e;
+          if(e.message==='paused'){
+            await waitWhilePaused(state,row);
+            remote=await fetchUploadStatus(uploadId);
+            checkCancelled();
+            applyRemote(remote);
+            done=true;
+            continue;
+          }
+
+          attempt++;
+          if(attempt>4)throw e;
+
+          row.meta.textContent=I.reconnecting+' '+attempt+'/4...';
+          await new Promise(r=>setTimeout(r,800*attempt));
+          checkCancelled();
+          remote=await fetchUploadStatus(uploadId).catch(()=>null);
+          checkCancelled();
+          if(remote)applyRemote(remote);
+        }
       }
     }
+
+    remote=confirmed||await fetchUploadStatus(uploadId);
+    checkCancelled();
+    verifyCompleted(remote);
+
+    if(remote.sha256){
+      row.hash.textContent=
+        expectedHash
+          ? I.integrity+' • SHA-256 '+remote.sha256
+          : 'SHA-256 '+remote.sha256;
+    }else if(file.size>256*1024*1024){
+      row.hash.textContent=I.hashSkipped;
+    }
+
+    return remote;
+  }finally{
+    if(state.cancelRequest)await state.cancelRequest;
+    row.pause.disabled=true;
+    row.cancel.disabled=true;
   }
-
-  remote=await fetchUploadStatus(uploadId);
-  if(!remote.completed)throw new Error('not_completed');
-
-  row.pause.disabled=true;
-  row.cancel.disabled=true;
-
-  if(remote.sha256){
-    row.hash.textContent=
-      expectedHash
-        ? I.integrity+' • SHA-256 '+remote.sha256
-        : 'SHA-256 '+remote.sha256;
-  }else if(file.size>256*1024*1024){
-    row.hash.textContent=I.hashSkipped;
-  }
-
-  return remote;
 }
 
 async function uploadFiles(files){
   if(files.length===0)return;
+  if(uploadBatchActive){
+    status.textContent=I.batchActive;
+    return;
+  }
 
+  uploadBatchActive=true;
+  input.disabled=true;
+  zone.setAttribute('aria-disabled','true');
+  dropHint.textContent=I.batchActive;
+  try{
+    await runUploadBatch(files);
+  }finally{
+    uploadBatchActive=false;
+    input.disabled=false;
+    zone.removeAttribute('aria-disabled');
+    dropHint.textContent=defaultDropHint;
+  }
+}
+
+async function runUploadBatch(files){
+  bar.style.width='0%';
   const requestedCount=files.length;
   files=files.slice(0,MAX_BROWSER_FILES);
 
@@ -2252,7 +2588,7 @@ async function uploadFiles(files){
         row.meta.textContent=I.cancelled;
       }else{
         failed++;
-        row.meta.textContent=I.notTransferred;
+        row.meta.textContent=e.message==='hash_mismatch'?I.integrityFailed:I.notTransferred;
       }
       row.meta.className='queueMeta queueErr';
     }

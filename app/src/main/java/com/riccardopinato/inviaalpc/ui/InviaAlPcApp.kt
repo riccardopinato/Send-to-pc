@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.widget.Toast
@@ -27,6 +28,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,11 +62,15 @@ import com.riccardopinato.inviaalpc.transfer.TransferHistoryEntry
 import com.riccardopinato.inviaalpc.transfer.TransferOperationSummary
 import com.riccardopinato.inviaalpc.transfer.TransferProgress
 import com.riccardopinato.inviaalpc.transfer.TransferSession
+import com.riccardopinato.inviaalpc.transfer.TlsHealthProbe
 import com.riccardopinato.inviaalpc.transfer.TransferStatus
 import com.riccardopinato.inviaalpc.transfer.TrustedDevice
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private const val LOCAL_NETWORK_PERMISSION =
     "android.permission.ACCESS_LOCAL_NETWORK"
@@ -786,10 +792,16 @@ private fun ActiveSessionScreen(
     val appNameLabel = tr("app_name")
     val addressCopiedLabel =
         tr("address_copied")
+    val shareConnectionLabel =
+        tr("share_connection")
+    val tlsDiagnosticErrorLabel = tr("tls_diagnostic_error")
 
     var confirmStop by remember {
         mutableStateOf(false)
     }
+    val tlsProbeScope = rememberCoroutineScope()
+    var tlsProbeRunning by remember(session.id) { mutableStateOf(false) }
+    var tlsProbeResult by remember(session.id) { mutableStateOf<String?>(null) }
 
     if (confirmStop) {
         AlertDialog(
@@ -844,11 +856,18 @@ private fun ActiveSessionScreen(
                         TransferStatus.WAITING ->
                             tr("waiting_pc")
                         TransferStatus.CONNECTED ->
-                            tr("pc_connected")
+                            if (
+                                operationSummary
+                                    ?.completedFiles
+                                    ?.let { it > 0 } ==
+                                true
+                            ) {
+                                tr("completed_open")
+                            } else {
+                                tr("pc_connected")
+                            }
                         TransferStatus.TRANSFERRING ->
                             tr("transferring")
-                        TransferStatus.COMPLETED ->
-                            tr("completed_open")
                         TransferStatus.ERROR ->
                             tr("network_changed")
                         TransferStatus.EXPIRED ->
@@ -870,7 +889,8 @@ private fun ActiveSessionScreen(
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surface
+                    containerColor =
+                        MaterialTheme.colorScheme.surface
                 )
             ) {
                 Column(
@@ -878,103 +898,236 @@ private fun ActiveSessionScreen(
                         Modifier
                             .fillMaxWidth()
                             .padding(22.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                    verticalArrangement =
+                        Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        tr("pc_browser_steps"),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
+                        tr("pc_quick_title"),
+                        style =
+                            MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
                     )
-
-                    Spacer(Modifier.height(12.dp))
-
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer
-                    ) {
-                        SelectionContainer {
-                            Text(
-                                session.url,
-                                modifier = Modifier.padding(14.dp),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.height(18.dp))
 
                     Text(
-                        tr("pin_access"),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        tr("pc_quick_body"),
+                        style =
+                            MaterialTheme.typography.bodyMedium,
+                        color =
+                            MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        tr("pc_address_label"),
+                        style =
+                            MaterialTheme.typography.labelMedium,
+                        color =
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                    )
 
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer
-                    ) {
+                    SelectionContainer {
                         Text(
-                            session.pin,
-                            modifier =
-                                Modifier.padding(
-                                    horizontal = 24.dp,
-                                    vertical = 10.dp
-                                ),
-                            style = MaterialTheme.typography.displaySmall,
-                            fontWeight = FontWeight.Black,
-                            letterSpacing = 6.sp,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                            session.quickUrl,
+                            style =
+                                MaterialTheme.typography.titleMedium,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
 
-                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement =
+                            Arrangement.spacedBy(10.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = {
+                                val clipboard =
+                                    context.getSystemService(
+                                        Context.CLIPBOARD_SERVICE
+                                    ) as ClipboardManager
+
+                                clipboard.setPrimaryClip(
+                                    ClipData.newPlainText(
+                                        appNameLabel,
+                                        session.quickUrl
+                                    )
+                                )
+
+                                Toast.makeText(
+                                    context,
+                                    addressCopiedLabel,
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            AppIcon(
+                                R.drawable.ic_copy,
+                                null,
+                                Modifier.size(19.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(tr("copy_address"))
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                val intent =
+                                    Intent(
+                                        Intent.ACTION_SEND
+                                    ).apply {
+                                        type = "text/plain"
+                                        putExtra(
+                                            Intent.EXTRA_TEXT,
+                                            session.url
+                                        )
+                                    }
+
+                                runCatching {
+                                    context.startActivity(
+                                        Intent.createChooser(
+                                            intent,
+                                            shareConnectionLabel
+                                        )
+                                    )
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(tr("share_link"))
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    Text(
+                        tr("connection_code"),
+                        style =
+                            MaterialTheme.typography.labelMedium,
+                        color =
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color =
+                            MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        SelectionContainer {
+                            Text(
+                                session.quickCodeDisplay,
+                                modifier =
+                                    Modifier.padding(
+                                        horizontal = 20.dp,
+                                        vertical = 10.dp
+                                    ),
+                                style =
+                                    MaterialTheme.typography.headlineMedium,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = 3.sp,
+                                color =
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
 
                     Text(
                         tr(
                             "expires_in",
-                            formatCountdown(remainingSeconds)
+                            formatCountdown(
+                                remainingSeconds
+                            )
                         ),
+                        style =
+                            MaterialTheme.typography.bodySmall,
+                        color =
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Text(
+                        tr("pc_browser_steps"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    Spacer(Modifier.height(12.dp))
+                    SelectionContainer {
+                        Text(
+                            session.url,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
 
                     FilledTonalButton(
                         onClick = {
-                            val clipboard =
-                                context.getSystemService(
-                                    Context.CLIPBOARD_SERVICE
-                                ) as ClipboardManager
-
+                            val clipboard = context.getSystemService(
+                                Context.CLIPBOARD_SERVICE
+                            ) as ClipboardManager
                             clipboard.setPrimaryClip(
-                                ClipData.newPlainText(
-                                    appNameLabel,
-                                    session.url
-                                )
+                                ClipData.newPlainText(appNameLabel, session.url)
                             )
-
                             Toast.makeText(
-                                context,
-                                addressCopiedLabel,
-                                Toast.LENGTH_SHORT
+                                context, addressCopiedLabel, Toast.LENGTH_SHORT
                             ).show()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(tr("copy_full_link"))
+                    }
+                }
+            }
+        }
+
+        item {
+            OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        tr("tls_diagnostic_explain"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        enabled = !tlsProbeRunning,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            tlsProbeRunning = true
+                            tlsProbeScope.launch {
+                                try {
+                                    tlsProbeResult = withContext(Dispatchers.IO) {
+                                        TlsHealthProbe.probe(session)
+                                    }
+                                } catch (error: Exception) {
+                                    tlsProbeResult =
+                                        tlsDiagnosticErrorLabel + ": " +
+                                            error.javaClass.simpleName
+                                } finally {
+                                    tlsProbeRunning = false
+                                }
+                            }
                         }
                     ) {
-                        AppIcon(
-                            R.drawable.ic_copy,
-                            null,
-                            Modifier.size(20.dp)
+                        Text(
+                            tr(
+                                if (tlsProbeRunning) {
+                                    "tls_diagnostic_running"
+                                } else {
+                                    "tls_diagnostic_button"
+                                }
+                            )
                         )
-                        Spacer(Modifier.width(8.dp))
-                        Text(tr("copy_address"))
+                    }
+                    tlsProbeResult?.let { report ->
+                        SelectionContainer {
+                            Text(
+                                report,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
                     }
                 }
             }
@@ -1005,8 +1158,6 @@ private fun ActiveSessionScreen(
         }
 
         if (
-            session.status ==
-                TransferStatus.COMPLETED &&
             operationSummary != null &&
             operationSummary.completedFiles > 0
         ) {
@@ -1025,8 +1176,11 @@ private fun ActiveSessionScreen(
             }
 
         if (
-            session.status == TransferStatus.COMPLETED &&
-            latestReceived != null
+            latestReceived != null &&
+            operationSummary
+                ?.completedFiles
+                ?.let { it > 0 } ==
+            true
         ) {
             item {
                 Button(
@@ -1102,13 +1256,16 @@ private fun ActiveSessionScreen(
         item {
             FilledTonalButton(
                 onClick = {
-                    when (
-                        session.status
-                    ) {
-                        TransferStatus.TRANSFERRING ->
+                    when {
+                        progress != null ||
+                            session.status ==
+                            TransferStatus.TRANSFERRING ->
                             confirmStop = true
 
-                        TransferStatus.COMPLETED ->
+                        operationSummary
+                            ?.completedFiles
+                            ?.let { it > 0 } ==
+                            true ->
                             onCompletedStop()
 
                         else ->
@@ -1119,8 +1276,11 @@ private fun ActiveSessionScreen(
             ) {
                 Text(
                     if (
-                        session.status ==
-                        TransferStatus.COMPLETED
+                        progress == null &&
+                        operationSummary
+                            ?.completedFiles
+                            ?.let { it > 0 } ==
+                        true
                     ) {
                         tr("done")
                     } else {
@@ -1866,7 +2026,6 @@ private fun SessionStatusChip(
             TransferStatus.WAITING -> tr("status_waiting")
             TransferStatus.CONNECTED -> tr("status_connected")
             TransferStatus.TRANSFERRING -> tr("status_transferring")
-            TransferStatus.COMPLETED -> tr("status_completed")
             TransferStatus.EXPIRED -> tr("status_expired")
             TransferStatus.STOPPED -> tr("status_stopped")
             TransferStatus.ERROR -> tr("status_error")
@@ -1877,15 +2036,6 @@ private fun SessionStatusChip(
         label = {
             Text(label)
         },
-        leadingIcon = {
-            if (status == TransferStatus.COMPLETED) {
-                AppIcon(
-                    R.drawable.ic_check,
-                    null,
-                    Modifier.size(18.dp)
-                )
-            }
-        }
     )
 }
 
