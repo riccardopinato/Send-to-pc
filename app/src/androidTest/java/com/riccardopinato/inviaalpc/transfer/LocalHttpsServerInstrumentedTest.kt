@@ -3,6 +3,8 @@ package com.riccardopinato.inviaalpc.transfer
 import android.content.Context
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -11,6 +13,7 @@ import java.net.InetSocketAddress
 import java.nio.charset.StandardCharsets
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
+import java.util.UUID
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509TrustManager
@@ -117,6 +120,8 @@ class LocalHttpsServerInstrumentedTest {
             val response = request(port, server.certificateFingerprintSha256, "GET", "/")
             assertTrue("Expected 503, got: ${response.take(120)}",
                 response.startsWith("HTTP/1.1 503 "))
+            assertTrue(request(port, server.certificateFingerprintSha256, "GET", "/connect")
+                .startsWith("HTTP/1.1 503 "))
         } finally {
             server.stop()
         }
@@ -162,10 +167,87 @@ class LocalHttpsServerInstrumentedTest {
                 sharedItems = emptyList(), sharedText = null, sharedLink = null,
                 lifetimeMillis = -1000L
             )
-            val response = request(port, server.certificateFingerprintSha256, "GET", "/")
+            val response = request(port, server.certificateFingerprintSha256, "GET", "/connect")
             assertTrue("Expected 410, got: ${response.take(120)}",
                 response.startsWith("HTTP/1.1 410 "))
         } finally {
+            server.stop()
+        }
+    }
+
+
+    @Test
+    fun reconnectBookmarkRotatesTrustedPcAndNeverCarriesAnOldBrowserSession() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        TransferRuntime.initialize(context)
+        val store = TransferRuntime.trustedDeviceStore
+        val manager = TransferSessionManager(context)
+        val server = LocalTransferServer(context, manager)
+        val port = server.start("127.0.0.1")
+        val fingerprint = server.certificateFingerprintSha256
+        var trustedId: String? = null
+
+        fun cookie(response: String, name: String): String {
+            val value = response.lineSequence()
+                .firstOrNull { it.startsWith("Set-Cookie: $name=") }
+                ?: error("No $name cookie")
+            assertTrue(value.contains("; Path=/; Secure; HttpOnly; SameSite=Strict"))
+            return value.removePrefix("Set-Cookie: ").substringBefore(';')
+        }
+
+        fun newSession() = manager.create(
+            "127.0.0.1", port, fingerprint, emptyList(), null, null
+        )
+
+        fun assertQuickConnect(response: String, session: TransferSession) {
+            assertTrue(response.startsWith("HTTP/1.1 200 "))
+            assertTrue(response.contains("action=\"/quick-auth\""))
+            assertTrue(response.contains("Cache-Control: no-store"))
+            assertFalse(response.contains(session.token))
+            assertFalse(response.contains("Set-Cookie: sid="))
+        }
+
+        try {
+            val first = newSession()
+            assertEquals("https://127.0.0.1:$port/connect", first.reconnectUrl)
+            assertQuickConnect(request(port, fingerprint, "GET", "/connect"), first)
+            val login = request(port, fingerprint, "POST", "/quick-auth",
+                body = "code=${first.quickCode}")
+            val firstSid = cookie(login, "sid")
+
+            val saved = request(port, fingerprint, "POST", "/trust/${first.token}",
+                body = "name=LAN-qa-${UUID.randomUUID()}", cookie = firstSid)
+            assertTrue(saved.startsWith("HTTP/1.1 200 "))
+            trustedId = JSONObject(saved.substringAfter("\r\n\r\n")).getString("id")
+            val remembered = cookie(saved, "trusted_pc")
+
+            val second = newSession()
+            assertEquals(first.reconnectUrl, second.reconnectUrl)
+            assertQuickConnect(request(port, fingerprint, "GET", "/connect", cookie = firstSid), second)
+            val resumed = request(port, fingerprint, "GET", "/connect",
+                cookie = "$firstSid; $remembered")
+            assertTrue(resumed.startsWith("HTTP/1.1 303 "))
+            assertTrue(resumed.contains("Location: /s/${second.token}"))
+            val secondSid = cookie(resumed, "sid")
+            val rotated = cookie(resumed, "trusted_pc")
+            assertFalse(secondSid == firstSid)
+            assertFalse(rotated == remembered)
+
+            val dashboard = request(port, fingerprint, "GET", "/s/${second.token}", cookie = secondSid)
+            assertTrue(dashboard.contains("id=\"reconnectAddress\""))
+            assertTrue(dashboard.contains("value=\"${second.reconnectUrl}\""))
+            assertQuickConnect(request(port, fingerprint, "GET", "/connect", cookie = remembered), second)
+
+            store.remove(requireNotNull(trustedId))
+            val third = newSession()
+            assertQuickConnect(request(port, fingerprint, "GET", "/connect",
+                cookie = "$secondSid; $rotated"), third)
+            assertEquals(TransferStatus.WAITING, manager.session.value?.status)
+            val pairedAgain = request(port, fingerprint, "POST", "/quick-auth",
+                body = "code=${third.quickCode}")
+            assertTrue(pairedAgain.startsWith("HTTP/1.1 303 "))
+        } finally {
+            trustedId?.let(store::remove)
             server.stop()
         }
     }

@@ -23,9 +23,14 @@ LAN privata. Nessun relay, cambio di firma o fallback HTTP.
 
 1. Annotare modello/Android e versione Windows/Edge o Chrome. Aprire l’URL HTTPS
    della sessione attiva, confrontare il fingerprint e fermarsi se diverso. Usare
-   il codice mostrato. Con «Ricorda questo PC», verificare su una nuova sessione
-   che la radice HTTPS sullo stesso host autentichi il browser. Revocare il PC
-   sul telefono: la **sessione successiva** deve richiedere nuovamente il codice.
+   il codice mostrato. Con «Ricorda questo PC», copiare il solo indirizzo
+   HTTPS `/connect` e salvarlo tra i preferiti; non deve contenere il token
+   `/s/…`, il PIN né codice. Avviare una nuova sessione sul telefono e aprire
+   il preferito nello stesso profilo: deve collegarsi senza ridigitare il
+   codice, se indirizzo e porta sono rimasti uguali. Con nuovo profilo o dopo
+   revoca sul telefono, la **sessione successiva** deve richiedere il codice.
+   Dopo cambio di IP/porta usare l’indirizzo nuovo dall’app; nessuna promessa
+   di connessione a telefono inattivo, in background o fuori dalla LAN.
 2. Scegliere una fixture sintetica di 24 MiB con nome univoco. Annotare
    `Get-FileHash .\fixture.bin -Algorithm SHA256`. Limitare la velocità dal
    pannello Network se necessario. Avviare il caricamento PC → telefono.
