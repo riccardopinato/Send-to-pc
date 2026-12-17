@@ -1,6 +1,6 @@
 # Physical QA — Invia al PC
 
-Target di lavoro: v1.26 candidate preparation.
+Ambito: candidato LAN esatto, telefono Android e browser Windows.
 Stato iniziale: NOT VERIFIED.
 
 Questo documento non trasforma scenari fisici in PASS sulla base della CI.
@@ -11,8 +11,42 @@ Per ogni campagna:
 - registrare source SHA;
 - registrare workflow run;
 - registrare SHA-256 dell'APK;
-- installare esattamente quell'APK;
+- verificare package, certificato, aumento di versionCode e autorizzazione prima di qualsiasi aggiornamento in-place;
+- non usare un APK debug/Slim come aggiornamento della versione firmata; nessuna disinstallazione;
 - non ricostruire prima della distribuzione/certificazione.
+
+## Protocollo unico di ripresa LAN: telefono + Windows
+
+Prerequisito: artefatto autorizzato e compatibile identificato sopra. Senza di esso
+lo stato è BLOCKED. Test solo con dati sintetici, stesso profilo browser e stessa
+LAN privata. Nessun relay, cambio di firma o fallback HTTP.
+
+1. Annotare modello/Android e versione Windows/Edge o Chrome. Aprire l’URL HTTPS
+   della sessione attiva, confrontare il fingerprint e fermarsi se diverso. Usare
+   il codice mostrato. Con «Ricorda questo PC», verificare su una nuova sessione
+   che la radice HTTPS sullo stesso host autentichi il browser. Revocare il PC
+   sul telefono: la **sessione successiva** deve richiedere nuovamente il codice.
+2. Scegliere una fixture sintetica di 24 MiB con nome univoco. Annotare
+   `Get-FileHash .\fixture.bin -Algorithm SHA256`. Limitare la velocità dal
+   pannello Network se necessario. Avviare il caricamento PC → telefono.
+3. Dopo il primo chunk da 4 MiB, interrompere brevemente la connessione del PC
+   (< 12 s). Premere Pausa durante la riconnessione, ripristinare la rete.
+   Non deve partire un nuovo POST di chunk prima di Riprendi. Dopo Riprendi
+   controllare lo stato autorevole e l’offset del primo nuovo POST: devono
+   coincidere. Se il telefono ha già confermato il totale, nessun altro POST.
+4. Attendere una sola copia leggibile in Download/Send to PC. Riselezionare
+   il medesimo file senza modificarlo: «Già completato», nessuna copia extra.
+   Reinviare dal telefono verso Windows in un’altra cartella e confrontare
+   SHA-256 con quello al punto 2. Un hash diverso è FAIL.
+5. Con un secondo nome univoco, annullare a metà ripresa. Nessun chunk successivo;
+   la selezione si sblocca e un parziale non deve comparire tra i file conclusi.
+   Se l’ultimo chunk era già confermato, la copia deve restare unica. Riprovare
+   con rete assente oltre la finestra di recupero: nessun falso successo. Se la
+   sessione è scaduta, autenticarsi su quella nuova e riselezionare lo stesso file.
+6. Registrare esito e numero di copie per ciascun punto, offset, hash e versioni.
+   Oscurare cookie, URL con token, PIN e dati privati. Una prova senza
+   interruzione osservabile non convalida la ripresa. Completare la matrice
+   sotto separatamente per la certificazione, senza dedurla dalla CI.
 
 ## Device matrix minima
 
@@ -38,7 +72,7 @@ Reti:
 Per ogni browser:
 1. creare una nuova sessione sul telefono;
 2. verificare URL https://;
-3. aprire QR/URL;
+3. aprire l’URL LAN attivo;
 4. osservare il warning del certificato self-signed;
 5. visualizzare i dettagli del certificato nel browser;
 6. confrontare SHA-256 col fingerprint mostrato sul telefono;
@@ -46,7 +80,7 @@ Per ogni browser:
 8. autenticare con PIN;
 9. verificare che il browser mostri una connessione TLS stabilita dopo l'eccezione locale;
 10. ripetere dopo riavvio app: fingerprint deve restare stabile;
-11. documentare comportamento dopo reinstallazione/clear data: un nuovo fingerprint è atteso.
+11. non disinstallare né cancellare i dati per questo collaudo.
 
 Verdetto separato:
 - TLS handshake: PASS / FAIL / BLOCKED;
@@ -122,7 +156,7 @@ Verdetto separato:
 - 3-button navigation;
 - tastiera aperta nelle form;
 - onboarding scroll;
-- QR leggibile;
+- URL HTTPS leggibile e selezionabile;
 - fingerprint selezionabile/leggibile.
 
 ## Localization smoke

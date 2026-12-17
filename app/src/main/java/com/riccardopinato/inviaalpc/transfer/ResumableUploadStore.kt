@@ -287,15 +287,14 @@ class ResumableUploadStore(
             records[uploadId]
                 ?: return false
 
-        if (!record.completed) {
-            runCatching {
-                resolver.delete(
-                    Uri.parse(record.uri),
-                    null,
-                    null
-                )
-            }
-        }
+        // A late cancel may race a committed final chunk whose ACK was lost.
+        // Keep the readable receipt: retrying that file must not create a copy.
+        if (record.completed) return false
+
+        val removed = runCatching {
+            resolver.delete(Uri.parse(record.uri), null, null)
+        }.getOrNull()
+        if (removed != 1) return false
 
         records.remove(uploadId)
         persist()

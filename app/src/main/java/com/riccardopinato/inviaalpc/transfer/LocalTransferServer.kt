@@ -2179,7 +2179,6 @@ const queue=document.getElementById('queue');
 const CHUNK_SIZE=4*1024*1024;
 const HASH_CLIENT_LIMIT=32*1024*1024;
 const MAX_BROWSER_FILES=100;
-const uploadStates=new Map();
 let uploadBatchActive=false;
 
 function humanBytes(v){
@@ -2221,6 +2220,9 @@ function queueRow(file,index,total){
   cancel.className='cancel';
   cancel.textContent=I.cancel;
 
+  // Only the active file owns a request. Don't advertise inert controls in the queue.
+  pause.disabled=true;
+  cancel.disabled=true;
   actions.appendChild(pause);
   actions.appendChild(cancel);
 
@@ -2274,16 +2276,25 @@ async function clientSha256(file){
     .join('');
 }
 
-async function fetchUploadStatus(uploadId){
+async function fetchUploadStatus(uploadId,total,signal){
   const r=await fetch('/upload/status/""" +
             session.token +
-            """/'+encodeURIComponent(uploadId),{cache:'no-store'});
-  if(r.status===404)return {received:0,completed:false};
+            """/'+encodeURIComponent(uploadId),{cache:'no-store',signal});
+  if(r.status===404){
+    // A stale session also returns 404 (HTML). Only the authenticated
+    // missing-upload response authorizes starting again at zero.
+    const missing=await r.json();
+    if(missing.error==='upload_not_found'&&missing.received===0){
+      return {id:uploadId,total,received:0,completed:false};
+    }
+    throw new Error('invalid_status');
+  }
+  if(r.status===408||r.status===502||r.status===503||r.status===504)throw new Error('network');
   if(!r.ok)throw new Error('status_'+r.status);
   return await r.json();
 }
 
-async function registerUploadBatch(batchId,files){
+async function registerUploadBatch(batchId,files,signal){
   const totalBytes=files.reduce((sum,file)=>sum+file.size,0);
   const body=
     'batchId='+encodeURIComponent(batchId)+
@@ -2295,7 +2306,7 @@ async function registerUploadBatch(batchId,files){
             """',{
     method:'POST',
     headers:{'Content-Type':'application/x-www-form-urlencoded'},
-    body
+    body,signal
   });
 
   if(!r.ok)throw new Error('batch_'+r.status);
@@ -2374,14 +2385,12 @@ function uploadChunk(file,state,row,expectedHash){
         return;
       }
 
-      if(xhr.status===409 && typeof data.received==='number'){
-        state.offset=data.received;
-        resolve({retry:true});
+      if(xhr.status===409 && data.error==='offset_mismatch'){
+        reject(new Error('offset_mismatch'));
         return;
       }
 
       if(xhr.status>=200 && xhr.status<300){
-        if(typeof data.received==='number')state.offset=data.received;
         resolve(data);
         return;
       }
@@ -2399,51 +2408,21 @@ function uploadChunk(file,state,row,expectedHash){
 async function uploadResumable(file,row){
   const uploadId=await stableUploadId(file);
   const expectedHash=await clientSha256(file);
-  let remote=await fetchUploadStatus(uploadId);
-
   const state={
-    uploadId,
-    file,
-    offset:0,
-    paused:false,
-    cancelled:false,
-    cancelRequest:null,
-    xhr:null
+    uploadId,file,offset:0,paused:false,cancelled:false,
+    cancelRequest:null,xhr:null,probe:null,sent:false
   };
-  uploadStates.set(uploadId,state);
-
-  let confirmed=null;
 
   function checkCancelled(){
     if(state.cancelled)throw new Error('cancelled');
   }
 
-  function applyRemote(receipt){
-    const received=receipt.received;
-    if(!Number.isSafeInteger(received)||received<0||received>file.size)return;
-    state.offset=received;
-    if(receipt.completed===true&&received===file.size)confirmed=receipt;
-  }
-
-  function verifyCompleted(receipt){
-    if(receipt.completed!==true||receipt.received!==file.size)throw new Error('not_completed');
-    if(expectedHash&&receipt.sha256!==expectedHash)throw new Error('hash_mismatch');
-  }
-
-  applyRemote(remote);
-  if(remote.completed){
-    verifyCompleted(remote);
-    row.meta.textContent=I.alreadyCompleted+' • '+humanBytes(file.size);
-    row.meta.className='queueMeta queueOk';
-    row.pause.disabled=true;
-    row.cancel.disabled=true;
-    if(remote.sha256)row.hash.textContent='SHA-256 '+remote.sha256;
-    return remote;
-  }
-
+  row.pause.disabled=false;
+  row.cancel.disabled=false;
   row.pause.onclick=()=>{
     if(state.cancelled)return;
     state.paused=!state.paused;
+    if(state.paused)row.meta.textContent=I.paused;
     row.pause.textContent=state.paused?I.resume:I.pause;
     if(state.paused && state.xhr)state.xhr.abort();
   };
@@ -2453,62 +2432,70 @@ async function uploadResumable(file,row){
     state.cancelled=true;
     row.pause.disabled=true;
     row.cancel.disabled=true;
-    state.cancelRequest=cancelRemote(uploadId);
+    if(state.probe)state.probe.abort();
+    if(state.sent||state.offset>0)state.cancelRequest=cancelRemote(uploadId);
     if(state.xhr)state.xhr.abort();
     return state.cancelRequest;
   };
 
-  if(state.offset>0){
-    row.meta.textContent=fmt(I.resumedFrom,humanBytes(state.offset))+' • '+Math.round(state.offset/file.size*100)+'%';
-  }
-
   try{
-    while(state.offset<file.size){
+    let resync=true;
+    let attempt=0;
+    let remote;
+    for(;;){
       await waitWhilePaused(state,row);
       checkCancelled();
 
-      let attempt=0;
-      let done=false;
-
-      while(!done&&state.offset<file.size){
-        checkCancelled();
-        try{
-          const reply=await uploadChunk(file,state,row,expectedHash);
-          checkCancelled();
-          if(reply.retry===true){
-            attempt++;
-            if(attempt>4)throw new Error('offset_loop');
-            continue;
+      try{
+        if(resync){
+          const probe=new AbortController();
+          state.probe=probe;
+          const timeout=setTimeout(()=>probe.abort(),8000);
+          try{
+            remote=await fetchUploadStatus(uploadId,file.size,probe.signal);
+          }finally{
+            clearTimeout(timeout);
+            state.probe=null;
           }
-          done=true;
-        }catch(e){
-          checkCancelled();
-          if(e.message==='hash_mismatch')throw e;
-          if(e.message==='paused'){
-            await waitWhilePaused(state,row);
-            remote=await fetchUploadStatus(uploadId);
-            checkCancelled();
-            applyRemote(remote);
-            done=true;
-            continue;
-          }
-
-          attempt++;
-          if(attempt>4)throw e;
-
-          row.meta.textContent=I.reconnecting+' '+attempt+'/4...';
-          await new Promise(r=>setTimeout(r,800*attempt));
-          checkCancelled();
-          remote=await fetchUploadStatus(uploadId).catch(()=>null);
-          checkCancelled();
-          if(remote)applyRemote(remote);
+        }else{
+          state.sent=true;
+          remote=await uploadChunk(file,state,row,expectedHash);
         }
+        checkCancelled();
+      }catch(e){
+        checkCancelled();
+        const transient=resync
+          ? e.name==='TypeError'||e.name==='AbortError'||e.message==='network'
+          : ['network','timeout','offset_mismatch','HTTP 408','HTTP 502','HTTP 503','HTTP 504'].includes(e.message);
+        // After any ambiguous write, only a new receiver status can authorize
+        // another POST. A failed status probe must never replay a stale offset.
+        resync=true;
+        if(e.message==='paused')continue;
+        if(!transient||++attempt>4)throw e;
+        row.meta.textContent=I.reconnecting+' '+attempt+'/4...';
+        await new Promise(resolve=>setTimeout(resolve,800*attempt));
+        continue;
       }
-    }
 
-    remote=confirmed||await fetchUploadStatus(uploadId);
-    checkCancelled();
-    verifyCompleted(remote);
+      const received=remote.received;
+      if(remote.id!==uploadId||!Number.isSafeInteger(received)||received<0||received>file.size||
+          remote.total!==file.size||
+          remote.completed!==(received===file.size)||(!resync&&received<=state.offset)){
+        throw new Error('invalid_receipt');
+      }
+      state.offset=received;
+      if(remote.completed){
+        if(expectedHash&&remote.sha256!==expectedHash)throw new Error('hash_mismatch');
+        break;
+      }
+      if(resync&&state.offset>0){
+        row.meta.textContent=fmt(I.resumedFrom,humanBytes(state.offset))+' • '+Math.round(state.offset/file.size*100)+'%';
+      }
+      // Only a successful chunk replenishes the retry budget. Repeated
+      // conflicts followed by the same status must terminate.
+      if(!resync)attempt=0;
+      resync=false;
+    }
 
     if(remote.sha256){
       row.hash.textContent=
@@ -2519,7 +2506,7 @@ async function uploadResumable(file,row){
       row.hash.textContent=I.hashSkipped;
     }
 
-    return remote;
+    return {alreadyCompleted:!state.sent};
   }finally{
     if(state.cancelRequest)await state.cancelRequest;
     row.pause.disabled=true;
@@ -2564,9 +2551,17 @@ async function runUploadBatch(files){
     'batch_'+Date.now().toString(36)+'_'+
     Math.random().toString(36).slice(2,10);
 
+  // Batch metadata is best effort; a dropped connection must not lock
+  // the picker forever before per-file recovery can run.
+  const registration=new AbortController();
+  const timeout=setTimeout(()=>registration.abort(),8000);
   try{
-    await registerUploadBatch(batchId,files);
-  }catch(e){}
+    await registerUploadBatch(batchId,files,registration.signal);
+  }catch(e){
+    // Each upload still checks its own authenticated receiver status.
+  }finally{
+    clearTimeout(timeout);
+  }
 
   const rows=files.map((f,i)=>queueRow(f,i,files.length));
   let ok=0,failed=0,cancelled=0;
@@ -2578,9 +2573,9 @@ async function runUploadBatch(files){
     row.meta.textContent=I.preparing;
 
     try{
-      await uploadResumable(file,row);
+      const result=await uploadResumable(file,row);
       ok++;
-      row.meta.textContent=I.completed+' • '+humanBytes(file.size);
+      row.meta.textContent=(result.alreadyCompleted?I.alreadyCompleted:I.completed)+' • '+humanBytes(file.size);
       row.meta.className='queueMeta queueOk';
     }catch(e){
       if(e.message==='cancelled'){
