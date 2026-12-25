@@ -926,7 +926,7 @@ private fun ActiveSessionScreen(
 
                     SelectionContainer {
                         Text(
-                            session.quickUrl,
+                            session.reconnectUrl,
                             style =
                                 MaterialTheme.typography.titleMedium,
                             fontFamily = FontFamily.Monospace,
@@ -949,7 +949,7 @@ private fun ActiveSessionScreen(
                                 clipboard.setPrimaryClip(
                                     ClipData.newPlainText(
                                         appNameLabel,
-                                        session.quickUrl
+                                        session.reconnectUrl
                                     )
                                 )
 
@@ -979,7 +979,7 @@ private fun ActiveSessionScreen(
                                         type = "text/plain"
                                         putExtra(
                                             Intent.EXTRA_TEXT,
-                                            session.url
+                                            session.reconnectUrl
                                         )
                                     }
 
