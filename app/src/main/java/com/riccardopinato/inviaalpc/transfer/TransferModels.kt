@@ -129,6 +129,9 @@ data class TransferSession(
     val quickUrl: String
         get() = "https://$localIp:$port"
 
+    val reconnectUrl: String
+        get() = "$quickUrl/connect"
+
     val quickCodeDisplay: String
         get() = quickCode.chunked(4).joinToString("-")
 
