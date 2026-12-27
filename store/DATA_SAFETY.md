@@ -32,6 +32,12 @@ Questa pagina NON sostituisce il questionario Data Safety della Play Console. Pr
 - dichiarazioni correnti richieste dalla Play Console;
 - comportamento UMP e audience/age treatment scelto per l'app.
 
+### Evidenza manifest slim — 27 dicembre 2026
+
+Sul candidato CI INTERNAL non produttivo `c1b74735e59ee113d34a44ded4b55f078f05c1c5` ([run 52095148562](https://github.com/riccardopinato/Send-to-pc/actions/runs/52095148562), [archivio metadati](https://github.com/riccardopinato/Send-to-pc/actions/runs/52095148562/artifacts/17969409990), SHA-256 `7f8ecfbc41bcdb4c9da29cdc5e2b288cef464caa5b2197cef010411c75faad74`), il manifest risultante include `android.permission.READ_BASIC_PHONE_STATE` e `com.google.android.gms.permission.AD_ID`. Il manifest merger attribuisce il primo a Google Mobile Ads Next-Gen SDK (`com.google.android.libraries.ads.mobile.sdk:ads-mobile-sdk:1.5.0`); per il secondo registra anche `play-services-ads-identifier:18.0.0`. Il report delle dipendenze conferma UMP 4.0.0. Nessuno dei due permessi è dichiarato direttamente dal manifest applicativo.
+
+La presenza dei permessi non prova da sola accessi effettivi, raccolta o condivisione di dati: riconciliare manifest, SDK, configurazione e comportamento con l'esatto AAB Store. L'archivio contiene solo metadati di una build CI con firma debug, non un AAB commerciale né attestazione Data Safety; gate invariati.
+
 ## Dati applicativi locali
 
 Sono salvati localmente:
