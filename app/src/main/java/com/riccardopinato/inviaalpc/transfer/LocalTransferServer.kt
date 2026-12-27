@@ -62,7 +62,10 @@ class LocalTransferServer(
 
     private val authenticatedSessions = ConcurrentHashMap<String, BrowserSession>()
     private val clientSlots = Semaphore(MAX_CONCURRENT_CLIENTS)
+    // Guarded by this monitor. Entries remain until their launch completes.
+    private val activeClients = mutableSetOf<Socket>()
 
+    @Synchronized
     fun start(
         localIp: String,
         port: Int = 0
@@ -97,63 +100,82 @@ class LocalTransferServer(
         serverSocket = socket
         running.set(true)
 
-        scope.launch {
-            acceptLoop(socket)
+        val acceptingScope = scope
+        acceptingScope.launch {
+            acceptLoop(socket, acceptingScope)
         }
 
         return socket.localPort
     }
 
+    @Synchronized
     fun stop() {
         if (!running.compareAndSet(true, false)) return
 
         runCatching { serverSocket?.close() }
         serverSocket = null
         authenticatedSessions.clear()
+        // Blocking TLS reads/writes are not interrupted by coroutine cancellation.
+        activeClients.toList().forEach { client -> runCatching { client.close() } }
         scope.cancel()
     }
 
-    private suspend fun acceptLoop(server: ServerSocket) {
-        while (running.get()) {
+    @Synchronized
+    private fun isCurrentListener(server: ServerSocket): Boolean =
+        running.get() && serverSocket === server
+
+    @Synchronized
+    private fun registerClient(server: ServerSocket, client: Socket): Boolean {
+        if (!isCurrentListener(server) || !clientSlots.tryAcquire()) return false
+        activeClients.add(client)
+        return true
+    }
+
+    private fun releaseClient(client: Socket) {
+        runCatching { client.close() }
+        synchronized(this) {
+            if (activeClients.remove(client)) clientSlots.release()
+        }
+    }
+
+    private suspend fun acceptLoop(server: ServerSocket, acceptingScope: CoroutineScope) {
+        while (isCurrentListener(server)) {
             try {
                 val client = server.accept()
-
-                if (!clientSlots.tryAcquire()) {
-                    runCatching {
-                        client.close()
-                    }
+                if (!registerClient(server, client)) {
+                    runCatching { client.close() }
                     continue
                 }
-
-                client.soTimeout = SOCKET_TIMEOUT_MS
-                client.tcpNoDelay = true
-
-                runCatching {
-                    client.receiveBufferSize = SOCKET_BUFFER_SIZE
-                    client.sendBufferSize = SOCKET_BUFFER_SIZE
-                }
-
-                scope.launch {
-                    try {
-                        handleClient(client)
-                    } catch (error: Exception) {
-                        if (running.get()) {
-                            TlsHealthProbe.recordServerFailure(error)
-                            Log.e(TAG, "Uncaught TLS client handling failure", error)
-                        }
-                    } finally {
-                        clientSlots.release()
+                try {
+                    client.soTimeout = SOCKET_TIMEOUT_MS
+                    client.tcpNoDelay = true
+                    runCatching {
+                        client.receiveBufferSize = SOCKET_BUFFER_SIZE
+                        client.sendBufferSize = SOCKET_BUFFER_SIZE
                     }
+                    acceptingScope.launch {
+                        try {
+                            if (isCurrentListener(server)) handleClient(server, client)
+                        } catch (error: Exception) {
+                            if (isCurrentListener(server)) {
+                                TlsHealthProbe.recordServerFailure(error)
+                                Log.e(TAG, "Uncaught TLS client handling failure", error)
+                            }
+                        }
+                    }.invokeOnCompletion { releaseClient(client) }
+                } catch (error: Exception) {
+                    releaseClient(client)
+                    throw error
                 }
             } catch (error: Exception) {
-                if (!running.get()) return
+                if (!isCurrentListener(server)) return
                 TlsHealthProbe.recordServerFailure(error)
                 Log.e(TAG, "TLS accept loop failed", error)
             }
         }
     }
 
-    private fun handleClient(socket: Socket) {
+    private fun handleClient(server: ServerSocket, socket: Socket) {
         socket.use { client ->
             val sslSocket = client as? SSLSocket
                 ?: error("Local transfer listener accepted a non-TLS socket")
@@ -162,15 +184,19 @@ class LocalTransferServer(
             } catch (error: Exception) {
                 // A TLS provider can also surface Keystore/runtime errors.
                 // Keep those visible instead of silently closing the socket.
-                TlsHealthProbe.recordServerFailure(error)
-                Log.e(TAG, "Incoming TLS handshake failed", error)
+                if (isCurrentListener(server)) {
+                    TlsHealthProbe.recordServerFailure(error)
+                    Log.e(TAG, "Incoming TLS handshake failed", error)
+                }
                 return
             }
+            if (!isCurrentListener(server)) return
             val input = BufferedInputStream(client.getInputStream())
             val output = BufferedOutputStream(client.getOutputStream())
 
             try {
                 val request = readRequest(input) ?: return
+                if (!isCurrentListener(server)) return
                 val session = sessionManager.session.value
 
                 if (session == null) {
@@ -1763,11 +1789,11 @@ class LocalTransferServer(
 
         while (offset < length) {
             val read = input.read(result, offset, length - offset)
-            if (read <= 0) break
+            if (read <= 0) throw IOException("Incomplete HTTP request body")
             offset += read
         }
 
-        return if (offset == length) result else result.copyOf(offset)
+        return result
     }
 
     private fun quickCodePage(
