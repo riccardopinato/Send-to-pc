@@ -395,6 +395,7 @@ class LocalTransferContentInstrumentedTest {
             val scenario =
                 """
                 window.__batchQa = 'pending';
+                window.__batchQaStage = 'initial-batch';
                 (async function() {
                   const names = [];
                   const actualRunner = runUploadBatch;
@@ -527,6 +528,7 @@ class LocalTransferContentInstrumentedTest {
                       reader.readAsArrayBuffer(checksumFile);
                     });
                   }
+                  window.__batchQaStage = 'integrity-mismatch';
                   await uploadFiles([checksumFile]);
                   const integrityStatus = queue.querySelector('.queueMeta').textContent;
                   if (offsets.join(',') !== '0,'+CHUNK_SIZE ||
@@ -537,6 +539,7 @@ class LocalTransferContentInstrumentedTest {
                   }
                   // If a valid final receipt already proves completion, do not
                   // emit any empty retry at EOF or show a false failure.
+                  window.__batchQaStage = 'lost-final-ack';
                   qaMode = 'finalAck';
                   offsets.length = 0;
                   checksumDigest = await clientSha256(checksumFile);
@@ -550,6 +553,7 @@ class LocalTransferContentInstrumentedTest {
                   // Cancel while reconnecting and hold the receiver response.
                   // The old batch must not start another chunk or release the
                   // picker until the cancel request has settled.
+                  window.__batchQaStage = 'cancel-backoff';
                   qaMode = 'cancelBackoff';
                   offsets.length = 0;
                   let releaseCancel;
@@ -558,8 +562,10 @@ class LocalTransferContentInstrumentedTest {
                   const reconnecting = new Promise(resolve => { resumed = resolve; });
                   const secondRun = uploadFiles([checksumFile]);
                   try {
+                    window.__batchQaStage = 'cancel-wait-reconnect';
                     await reconnecting;
                     queue.querySelector('button.cancel').click();
+                    window.__batchQaStage = 'cancel-wait-receiver';
                     await startedCancel;
                     await new Promise(resolve => setTimeout(resolve,950));
                     if (offsets.join(',') !== '0,'+CHUNK_SIZE || !input.disabled) {
@@ -568,6 +574,7 @@ class LocalTransferContentInstrumentedTest {
                   } finally {
                     releaseCancel();
                   }
+                  window.__batchQaStage = 'cancel-wait-batch';
                   await secondRun;
                   if (input.disabled || queue.querySelector('.queueMeta').textContent !== I.cancelled) {
                     throw Error('cancel did not settle the batch');
@@ -576,6 +583,7 @@ class LocalTransferContentInstrumentedTest {
                   // not replay a payload at a stale offset.
                   resumed = null;
                   cancelGate = null;
+                  window.__batchQaStage = 'lost-status-response';
                   qaMode = 'probeLost';
                   probes = offsets.length = 0;
                   await uploadFiles([checksumFile]);
@@ -584,6 +592,7 @@ class LocalTransferContentInstrumentedTest {
                     throw Error('blind retry after lost status: '+offsets.join(','));
                   }
 
+                  window.__batchQaStage = 'pause-during-status';
                   qaMode = 'pauseProbe';
                   probes = offsets.length = 0;
                   const pauseSeen = new Promise(resolve => { signalPause = resolve; });
@@ -595,6 +604,7 @@ class LocalTransferContentInstrumentedTest {
                     throw Error('pause ignored during reconnection');
                   }
                   queue.querySelector('button').click();
+                  window.__batchQaStage = 'resume-batch';
                   await pausedRun;
                   if (offsets.join(',') !== '0,'+CHUNK_SIZE+','+CHUNK_SIZE ||
                       !queue.querySelector('.queueMeta').textContent.startsWith(I.completed)) {
@@ -602,6 +612,7 @@ class LocalTransferContentInstrumentedTest {
                   }
 
                   for (const mode of ['invalidOffset','wrongId','staleSession','cancelProbe','already']) {
+                    window.__batchQaStage = 'status-'+mode;
                     qaMode = mode;
                     probes = offsets.length = 0;
                     await uploadFiles([checksumFile]);
@@ -612,12 +623,17 @@ class LocalTransferContentInstrumentedTest {
                       throw Error('invalid upload state: '+mode);
                     }
                   }
+                  window.__batchQaStage = 'completed';
                   window.__batchQa = 'PASS';
                 })().catch(e => { window.__batchQa = 'FAIL: ' + e.message; });
                 """.trimIndent()
             instrumentation.runOnMainSync { webView.evaluateJavascript(scenario, null) }
 
-            val deadline = SystemClock.elapsedRealtime() + 10_000
+            // This combined fixture exercises real 4 MiB WebCrypto and several
+            // deliberate 800/1600/950 ms waits. Ten seconds is not a product
+            // liveness requirement and can expire on a contended emulator.
+            // Keep a finite completion deadline and retain every JS assertion.
+            val deadline = SystemClock.elapsedRealtime() + 30_000
             var result: String?
             do {
                 val evaluated = CountDownLatch(1)
@@ -632,7 +648,18 @@ class LocalTransferContentInstrumentedTest {
                 if (result != "\"pending\"") break
                 SystemClock.sleep(30)
             } while (SystemClock.elapsedRealtime() < deadline)
-            assertEquals("\"PASS\"", result)
+            var stage: String? = null
+            if (result != "\"PASS\"") {
+                val evaluatedStage = CountDownLatch(1)
+                instrumentation.runOnMainSync {
+                    webView.evaluateJavascript("window.__batchQaStage || 'not-started'") { value ->
+                        stage = value
+                        evaluatedStage.countDown()
+                    }
+                }
+                if (!evaluatedStage.await(5, TimeUnit.SECONDS)) stage = "unavailable"
+            }
+            assertEquals("Browser fixture stage: $stage", "\"PASS\"", result)
         } finally {
             instrumentation.runOnMainSync { view?.destroy() }
             server.stop()
