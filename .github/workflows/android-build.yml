@@ -102,8 +102,8 @@ jobs:
           mkdir -p "$OUT"
           APK="app/build/outputs/apk/slim/app-slim.apk"
           test -s "$APK"
-          cp "$APK" "$OUT/SendToPC-slim-INTERNAL.apk"
-          sha256sum "$OUT"/*.apk > "$OUT/SHA256SUMS.txt"
+          sha256sum "$APK" | awk '{print $1 "  SendToPC-slim-INTERNAL.apk"}' > "$OUT/SHA256SUMS.txt"
+          stat -c '%s' "$APK" > "$OUT/APK_SIZE_BYTES.txt"
           "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump permissions "$APK" > "$OUT/APK_PERMISSIONS.txt"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK" > "$OUT/APK_SIGNER_INTERNAL.txt"
           REPORT="app/build/outputs/logs/manifest-merger-slim-report.txt"
@@ -121,10 +121,18 @@ jobs:
             echo "run_id=$GITHUB_RUN_ID"
             echo "run_attempt=$GITHUB_RUN_ATTEMPT"
             echo "variant=slim-INTERNAL-not-production"
+            echo "signing_lane=CI_DEBUG_INTERNAL_NOT_PRODUCTION"
+            echo "artifact_custody=NOT_RETAINED_METADATA_ONLY"
+            echo "distribution=NOT_VERIFIED"
             echo "merger_report=$MERGER_STATUS"
             echo "read_basic_phone_state_attribution=NOT_VERIFIED_UNTIL_MANIFEST_REPORT_REVIEW"
             echo "data_safety=NOT_VERIFIED"
           } > "$OUT/PROVENANCE.txt"
+          unexpected="$(find "$OUT" -mindepth 1 -maxdepth 1 \( ! -type f -o ! -name '*.txt' \) -print -quit)"
+          test -z "$unexpected"
+          for receipt in SHA256SUMS.txt APK_SIZE_BYTES.txt APK_PERMISSIONS.txt APK_SIGNER_INTERNAL.txt GRADLE_SLIM_RUNTIME.txt PROVENANCE.txt; do
+            test -s "$OUT/$receipt"
+          done
 
       - name: Checkout pinned Factory DEX inspector (evidence only)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -166,19 +174,18 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload Phase 3 slim QA provenance (not a release)
+      - name: Upload Phase 3 slim QA provenance (metadata only)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: SendToPC-phase3-slim-${{ github.event.pull_request.head.sha || github.sha }}
-          path: ${{ runner.temp }}/send-pc-phase3-slim/
+          name: SendToPC-phase3-slim-metadata-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            ${{ runner.temp }}/send-pc-phase3-slim/SHA256SUMS.txt
+            ${{ runner.temp }}/send-pc-phase3-slim/APK_SIZE_BYTES.txt
+            ${{ runner.temp }}/send-pc-phase3-slim/APK_PERMISSIONS.txt
+            ${{ runner.temp }}/send-pc-phase3-slim/APK_SIGNER_INTERNAL.txt
+            ${{ runner.temp }}/send-pc-phase3-slim/MANIFEST_MERGER_SLIM.txt
+            ${{ runner.temp }}/send-pc-phase3-slim/MANIFEST_MERGER_MISSING.txt
+            ${{ runner.temp }}/send-pc-phase3-slim/GRADLE_SLIM_RUNTIME.txt
+            ${{ runner.temp }}/send-pc-phase3-slim/PROVENANCE.txt
           if-no-files-found: error
           retention-days: 14
-
-      - name: Upload internal APK
-        if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: Invia-al-PC-v${{ env.VERSION_NAME }}-internal
-          path: app/build/outputs/apk/slim/app-slim.apk
-          if-no-files-found: error
-          retention-days: 30
