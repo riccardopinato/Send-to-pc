@@ -200,6 +200,114 @@ class LocalTransferContentInstrumentedTest {
     }
 
     @Test
+    fun browserToPhoneRecoversWhenProviderEvictsPendingItem() {
+        TransferRuntime.initialize(context)
+        val bytes = ByteArray(4096) { i -> ((i * 43 + 11) and 255).toByte() }
+        val digest = sha256(bytes)
+        val manager = TransferSessionManager(context)
+        val server = LocalTransferServer(context, manager)
+        val port = server.start("127.0.0.1")
+        val createdIds = mutableListOf<String>()
+        val prefs = context.getSharedPreferences("resumable_uploads", Context.MODE_PRIVATE)
+
+        fun stored(id: String): JSONObject? {
+            val records = JSONArray(requireNotNull(prefs.getString("uploads", "[]")))
+            return (0 until records.length()).map { records.getJSONObject(it) }
+                .singleOrNull { it.getString("id") == id }
+        }
+
+        try {
+            val session = manager.create(
+                "127.0.0.1", port, server.certificateFingerprintSha256,
+                emptyList(), null, null
+            )
+            val sid = authenticate(port, session)
+            val target = "/upload/chunk/${session.token}"
+            fun upload(id: String, offset: Int, chunk: ByteArray): Response = request(
+                port, session.tlsFingerprintSha256, "POST", target, sid,
+                mapOf(
+                    "X-Upload-Id" to id,
+                    "X-File-Size" to bytes.size.toString(),
+                    "X-Chunk-Offset" to offset.toString(),
+                    "X-File-Name" to "evicted-$id.bin",
+                    "X-File-Type" to "application/octet-stream",
+                    "X-File-Sha256" to digest
+                ), chunk
+            )
+            fun status(id: String): Response = request(
+                port, session.tlsFingerprintSha256, "GET",
+                "/upload/status/${session.token}/$id", sid
+            )
+            fun assertMissing(id: String) {
+                val result = status(id)
+                assertEquals(404, result.code)
+                val json = JSONObject(String(result.body))
+                assertEquals("upload_not_found", json.getString("error"))
+                assertEquals(0L, json.getLong("received"))
+                assertTrue(stored(id) == null)
+            }
+
+            // A nonzero offset for an unknown upload must not allocate storage.
+            val unknown = UUID.randomUUID().toString().also { createdIds.add(it) }
+            val unknownRetry = upload(unknown, 512, bytes.copyOfRange(512, 1024))
+            assertEquals(409, unknownRetry.code)
+            assertEquals(0L, JSONObject(String(unknownRetry.body)).getLong("received"))
+            assertMissing(unknown)
+
+            for (directRetry in listOf(false, true)) {
+                val id = UUID.randomUUID().toString().also { createdIds.add(it) }
+                val first = upload(id, 0, bytes.copyOfRange(0, 512))
+                assertEquals(200, first.code)
+                assertEquals(512L, JSONObject(String(first.body)).getLong("received"))
+                val pending = requireNotNull(stored(id))
+                assertTrue(!pending.getBoolean("completed"))
+                val pendingUri = Uri.parse(pending.getString("uri"))
+                // Evict only the synthetic pending item owned by this test.
+                assertEquals(1, context.contentResolver.delete(pendingUri, null, null))
+
+                if (directRetry) {
+                    // Simulate a browser that sends its stale offset before
+                    // checking status after interruption.
+                    val stale = upload(id, 512, bytes.copyOfRange(512, 1024))
+                    assertEquals(409, stale.code)
+                    assertEquals(0L, JSONObject(String(stale.body)).getLong("received"))
+                    assertTrue(stored(id) == null)
+                }
+                // A fresh browser status can now safely restart from byte zero.
+                assertMissing(id)
+                val finished = upload(id, 0, bytes)
+                assertEquals(200, finished.code)
+                val result = JSONObject(String(finished.body))
+                assertTrue(result.getBoolean("completed"))
+                assertEquals(bytes.size.toLong(), result.getLong("received"))
+                assertEquals(digest, result.getString("sha256"))
+                val savedUri = Uri.parse(requireNotNull(stored(id)).getString("uri"))
+                val actual = context.contentResolver.openInputStream(savedUri)!!.use { it.readBytes() }
+                assertArrayEquals(bytes, actual)
+                // A duplicate retry of the completed ID still returns the
+                // receipt; it cannot create a second completed history entry.
+                assertEquals(200, upload(id, 0, bytes).code)
+                assertEquals(1, manager.history.value.count {
+                    it.fileName == "evicted-$id.bin" && it.direction == TransferDirection.PC_TO_PHONE
+                })
+                // A completed receipt remains idempotent while readable,
+                // but an explicitly absent synthetic completed item is no
+                // longer advertised as available.
+                assertEquals(1, context.contentResolver.delete(savedUri, null, null))
+                assertMissing(id)
+            }
+        } finally {
+            server.stop()
+            // Never scan/delete other downloads; only exact fixture IDs.
+            createdIds.forEach { id ->
+                stored(id)?.let { record ->
+                    context.contentResolver.delete(Uri.parse(record.getString("uri")), null, null)
+                }
+            }
+        }
+    }
+
+    @Test
     fun browserToPhoneRejectsBadHashAndInvalidLink() {
         TransferRuntime.initialize(context)
         val manager = TransferSessionManager(context)
@@ -287,6 +395,7 @@ class LocalTransferContentInstrumentedTest {
             val scenario =
                 """
                 window.__batchQa = 'pending';
+                window.__batchQaStage = 'initial-batch';
                 (async function() {
                   const names = [];
                   const actualRunner = runUploadBatch;
@@ -419,6 +528,7 @@ class LocalTransferContentInstrumentedTest {
                       reader.readAsArrayBuffer(checksumFile);
                     });
                   }
+                  window.__batchQaStage = 'integrity-mismatch';
                   await uploadFiles([checksumFile]);
                   const integrityStatus = queue.querySelector('.queueMeta').textContent;
                   if (offsets.join(',') !== '0,'+CHUNK_SIZE ||
@@ -429,6 +539,7 @@ class LocalTransferContentInstrumentedTest {
                   }
                   // If a valid final receipt already proves completion, do not
                   // emit any empty retry at EOF or show a false failure.
+                  window.__batchQaStage = 'lost-final-ack';
                   qaMode = 'finalAck';
                   offsets.length = 0;
                   checksumDigest = await clientSha256(checksumFile);
@@ -442,6 +553,7 @@ class LocalTransferContentInstrumentedTest {
                   // Cancel while reconnecting and hold the receiver response.
                   // The old batch must not start another chunk or release the
                   // picker until the cancel request has settled.
+                  window.__batchQaStage = 'cancel-backoff';
                   qaMode = 'cancelBackoff';
                   offsets.length = 0;
                   let releaseCancel;
@@ -450,8 +562,10 @@ class LocalTransferContentInstrumentedTest {
                   const reconnecting = new Promise(resolve => { resumed = resolve; });
                   const secondRun = uploadFiles([checksumFile]);
                   try {
+                    window.__batchQaStage = 'cancel-wait-reconnect';
                     await reconnecting;
                     queue.querySelector('button.cancel').click();
+                    window.__batchQaStage = 'cancel-wait-receiver';
                     await startedCancel;
                     await new Promise(resolve => setTimeout(resolve,950));
                     if (offsets.join(',') !== '0,'+CHUNK_SIZE || !input.disabled) {
@@ -460,6 +574,7 @@ class LocalTransferContentInstrumentedTest {
                   } finally {
                     releaseCancel();
                   }
+                  window.__batchQaStage = 'cancel-wait-batch';
                   await secondRun;
                   if (input.disabled || queue.querySelector('.queueMeta').textContent !== I.cancelled) {
                     throw Error('cancel did not settle the batch');
@@ -468,6 +583,7 @@ class LocalTransferContentInstrumentedTest {
                   // not replay a payload at a stale offset.
                   resumed = null;
                   cancelGate = null;
+                  window.__batchQaStage = 'lost-status-response';
                   qaMode = 'probeLost';
                   probes = offsets.length = 0;
                   await uploadFiles([checksumFile]);
@@ -476,6 +592,7 @@ class LocalTransferContentInstrumentedTest {
                     throw Error('blind retry after lost status: '+offsets.join(','));
                   }
 
+                  window.__batchQaStage = 'pause-during-status';
                   qaMode = 'pauseProbe';
                   probes = offsets.length = 0;
                   const pauseSeen = new Promise(resolve => { signalPause = resolve; });
@@ -487,6 +604,7 @@ class LocalTransferContentInstrumentedTest {
                     throw Error('pause ignored during reconnection');
                   }
                   queue.querySelector('button').click();
+                  window.__batchQaStage = 'resume-batch';
                   await pausedRun;
                   if (offsets.join(',') !== '0,'+CHUNK_SIZE+','+CHUNK_SIZE ||
                       !queue.querySelector('.queueMeta').textContent.startsWith(I.completed)) {
@@ -494,6 +612,7 @@ class LocalTransferContentInstrumentedTest {
                   }
 
                   for (const mode of ['invalidOffset','wrongId','staleSession','cancelProbe','already']) {
+                    window.__batchQaStage = 'status-'+mode;
                     qaMode = mode;
                     probes = offsets.length = 0;
                     await uploadFiles([checksumFile]);
@@ -504,12 +623,17 @@ class LocalTransferContentInstrumentedTest {
                       throw Error('invalid upload state: '+mode);
                     }
                   }
+                  window.__batchQaStage = 'completed';
                   window.__batchQa = 'PASS';
                 })().catch(e => { window.__batchQa = 'FAIL: ' + e.message; });
                 """.trimIndent()
             instrumentation.runOnMainSync { webView.evaluateJavascript(scenario, null) }
 
-            val deadline = SystemClock.elapsedRealtime() + 10_000
+            // This combined fixture exercises real 4 MiB WebCrypto and several
+            // deliberate 800/1600/950 ms waits. Ten seconds is not a product
+            // liveness requirement and can expire on a contended emulator.
+            // Keep a finite completion deadline and retain every JS assertion.
+            val deadline = SystemClock.elapsedRealtime() + 30_000
             var result: String?
             do {
                 val evaluated = CountDownLatch(1)
@@ -524,7 +648,18 @@ class LocalTransferContentInstrumentedTest {
                 if (result != "\"pending\"") break
                 SystemClock.sleep(30)
             } while (SystemClock.elapsedRealtime() < deadline)
-            assertEquals("\"PASS\"", result)
+            var stage: String? = null
+            if (result != "\"PASS\"") {
+                val evaluatedStage = CountDownLatch(1)
+                instrumentation.runOnMainSync {
+                    webView.evaluateJavascript("window.__batchQaStage || 'not-started'") { value ->
+                        stage = value
+                        evaluatedStage.countDown()
+                    }
+                }
+                if (!evaluatedStage.await(5, TimeUnit.SECONDS)) stage = "unavailable"
+            }
+            assertEquals("Browser fixture stage: $stage", "\"PASS\"", result)
         } finally {
             instrumentation.runOnMainSync { view?.destroy() }
             server.stop()

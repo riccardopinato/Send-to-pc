@@ -453,6 +453,15 @@ private class TransferHistoryStore(context: Context) {
     }
 }
 
+/** Captured callback identity. In-flight server handlers retain their own deduplication
+ * ledger even if the manager creates a new session. */
+class TransferMutationScope internal constructor(
+    val sessionId: String,
+    internal val owner: Any
+) {
+    internal val completedKeys = mutableSetOf<String>()
+}
+
 class TransferSessionManager(context: Context) {
     private val historyStore = TransferHistoryStore(context.applicationContext)
 
@@ -476,6 +485,18 @@ class TransferSessionManager(context: Context) {
 
     private val completedTransferKeys =
         mutableSetOf<String>()
+    private val mutationOwner = Any()
+    private var mutationScope: TransferMutationScope? = null
+
+    @Synchronized
+    fun captureMutationScope(sessionId: String): TransferMutationScope? =
+        mutationScope?.takeIf { it.sessionId == sessionId && isCurrent(it) }
+
+    // Only the active, nonterminal session may receive status/progress/summary changes.
+    private fun isCurrent(scope: TransferMutationScope?): Boolean =
+        scope == null || (scope.owner === mutationOwner && mutationScope === scope &&
+            _session.value?.id == scope.sessionId &&
+            _session.value?.status !in setOf(TransferStatus.STOPPED, TransferStatus.EXPIRED, TransferStatus.ERROR))
 
     private val _lastEndReason =
         MutableStateFlow<SessionEndReason?>(null)
@@ -534,11 +555,14 @@ class TransferSessionManager(context: Context) {
                 expectedFiles = expectedFileCount,
                 expectedBytes = knownExpectedBytes
             )
+        mutationScope = TransferMutationScope(value.id, mutationOwner)
         _session.value = value
         return value
     }
 
-    fun updateStatus(status: TransferStatus) {
+    @Synchronized
+    fun updateStatus(status: TransferStatus, scope: TransferMutationScope? = null) {
+        if (!isCurrent(scope)) return
         val current = _session.value ?: return
         val now = System.currentTimeMillis()
         val extendSession =
@@ -560,7 +584,9 @@ class TransferSessionManager(context: Context) {
             )
     }
 
-    fun updateProgress(value: TransferProgress) {
+    @Synchronized
+    fun updateProgress(value: TransferProgress, scope: TransferMutationScope? = null) {
+        if (!isCurrent(scope)) return
         _progress.value = value
 
         val currentSummary =
@@ -577,15 +603,17 @@ class TransferSessionManager(context: Context) {
                 )
         }
 
-        updateStatus(TransferStatus.TRANSFERRING)
+        updateStatus(TransferStatus.TRANSFERRING, scope)
     }
 
     @Synchronized
     fun registerExpectedBatch(
         batchId: String,
         fileCount: Int,
-        totalBytes: Long
+        totalBytes: Long,
+        scope: TransferMutationScope? = null
     ) {
+        if (!isCurrent(scope)) return
         if (
             batchId.isBlank() ||
             fileCount <= 0 ||
@@ -619,11 +647,16 @@ class TransferSessionManager(context: Context) {
         contentUri: String? = null,
         mimeType: String? = null,
         textContent: String? = null,
-        completionKey: String? = null
+        completionKey: String? = null,
+        scope: TransferMutationScope? = null
     ): Boolean {
+        if (scope != null && scope.owner !== mutationOwner) return false
+        // Fully completed content remains in history under the session that actually
+        // completed it, even when a new session has started. Do not contaminate its UI.
+        val keys = (scope ?: mutationScope)?.completedKeys ?: completedTransferKeys
         if (
             completionKey != null &&
-            !completedTransferKeys.add(
+            !keys.add(
                 completionKey
             )
         ) {
@@ -633,7 +666,7 @@ class TransferSessionManager(context: Context) {
         val updated = listOf(
             TransferHistoryEntry(
                 sessionId =
-                    _session.value?.id,
+                    scope?.sessionId ?: _session.value?.id,
                 fileName = fileName,
                 sizeBytes = sizeBytes,
                 direction = direction,
@@ -647,6 +680,7 @@ class TransferSessionManager(context: Context) {
         _history.value = updated
         historyStore.save(updated)
 
+        if (!isCurrent(scope)) return true
         _operationSummary.value
             ?.let { current ->
                 val completedSize =
@@ -690,20 +724,24 @@ class TransferSessionManager(context: Context) {
             }
 
         _progress.value = null
-        updateStatus(TransferStatus.CONNECTED)
+        updateStatus(TransferStatus.CONNECTED, scope)
         return true
     }
 
+    @Synchronized
     fun clearHistory() {
         historyStore.clear()
         _history.value = emptyList()
     }
 
-    fun expire() {
+    @Synchronized
+    fun expire(scope: TransferMutationScope? = null) {
+        if (!isCurrent(scope)) return
         _progress.value = null
-        updateStatus(TransferStatus.EXPIRED)
+        updateStatus(TransferStatus.EXPIRED, scope)
     }
 
+    @Synchronized
     fun end(reason: SessionEndReason) {
         _progress.value = null
         _lastEndReason.value = reason
@@ -725,7 +763,9 @@ class TransferSessionManager(context: Context) {
         _lastEndReason.value = null
     }
 
+    @Synchronized
     fun destroy() {
+        mutationScope = null
         _session.value = null
         _progress.value = null
         _operationSummary.value = null

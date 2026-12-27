@@ -57,6 +57,7 @@ Document:
 - INTERNET / network connectivity;
 - foreground service dataSync for active local transfer;
 - notification permission on supported Android versions;
+- `READ_BASIC_PHONE_STATE` and `AD_ID` are dependency-contributed in the merged slim CI manifest (GMA Next-Gen 1.5.0, with ads identifier 18.0.0 also contributing `AD_ID`); see `store/DATA_SAFETY.md` for exact receipt. Reconcile both against the final signed Store AAB; presence alone does not establish data collection.
 - ACCESS_LOCAL_NETWORK only when/if targetSdk reaches 37 and the runtime permission is actually introduced.
 
 ## Release evidence

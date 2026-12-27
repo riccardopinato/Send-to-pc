@@ -10,11 +10,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.net.InetSocketAddress
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.UUID
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509TrustManager
 
@@ -252,16 +255,57 @@ class LocalHttpsServerInstrumentedTest {
         }
     }
 
-    private fun request(
-        port: Int,
-        fingerprint: String,
-        method: String,
-        path: String,
-        body: String? = null,
-        cookie: String? = null,
-        host: String? = null,
-        fetchSite: String? = null
-    ): String {
+    @Test
+    fun stopClosesAcceptedTlsReadsAndAllowsFreshSession() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        TransferRuntime.initialize(context)
+        val manager = TransferSessionManager(context)
+        val server = LocalTransferServer(context, manager)
+        val port = server.start("127.0.0.1")
+        val fingerprint = server.certificateFingerprintSha256
+        val source = manager.create("127.0.0.1", port, fingerprint, emptyList(), null, null)
+        try {
+            val login = request(port, fingerprint, "POST", "/quick-auth", body = "code=${source.quickCode}")
+            val sid = login.lineSequence().first { it.startsWith("Set-Cookie: sid=") }
+                .removePrefix("Set-Cookie: ").substringBefore(';')
+            val historyBefore = manager.history.value
+            connect(port, fingerprint).use { pendingHeader ->
+                connect(port, fingerprint).use { pendingBody ->
+                    pendingHeader.outputStream.write("GET /connect HTTP/1.1\r\nHost: 127.0.0.1:$port\r\n".toByteArray(StandardCharsets.UTF_8))
+                    pendingHeader.outputStream.flush()
+                    val payload = "type=text&value=never-completed"
+                    val prefix = "POST /content/${source.token} HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nCookie: $sid\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: ${payload.toByteArray(StandardCharsets.UTF_8).size}\r\n\r\ntype=text&value=partial"
+                    pendingBody.outputStream.write(prefix.toByteArray(StandardCharsets.UTF_8))
+                    pendingBody.outputStream.flush()
+                    server.stop()
+                    for (socket in listOf(pendingHeader, pendingBody)) {
+                        socket.soTimeout = 2_000
+                        val closed = try {
+                            socket.inputStream.read() == -1
+                        } catch (_: SocketTimeoutException) {
+                            false
+                        } catch (_: SocketException) {
+                            true
+                        } catch (_: SSLException) {
+                            true
+                        }
+                        assertTrue("Accepted TLS connection must close on stop", closed)
+                    }
+                    assertEquals(historyBefore, manager.history.value)
+                }
+            }
+            val newPort = server.start("127.0.0.1")
+            val fresh = manager.create("127.0.0.1", newPort, fingerprint, emptyList(), null, null)
+            assertFalse(source.id == fresh.id)
+            val freshLogin = request(newPort, fingerprint, "POST", "/quick-auth", body = "code=${fresh.quickCode}")
+            assertTrue(freshLogin.startsWith("HTTP/1.1 303 "))
+            assertTrue(freshLogin.contains("Location: /s/${fresh.token}"))
+        } finally {
+            server.stop()
+        }
+    }
+
+    private fun connect(port: Int, fingerprint: String): SSLSocket {
         val trust = object : X509TrustManager {
             override fun getAcceptedIssuers(): Array<X509Certificate> =
                 emptyArray()
@@ -285,11 +329,30 @@ class LocalHttpsServerInstrumentedTest {
         }
         val context = SSLContext.getInstance("TLS")
         context.init(null, arrayOf(trust), null)
-        (context.socketFactory.createSocket() as SSLSocket).use { client ->
+        val client = context.socketFactory.createSocket() as SSLSocket
+        try {
             client.soTimeout = 12_000
             client.connect(InetSocketAddress("127.0.0.1", port), 5_000)
             client.enabledProtocols = arrayOf("TLSv1.2")
             client.startHandshake()
+            return client
+        } catch (error: Exception) {
+            runCatching { client.close() }
+            throw error
+        }
+    }
+
+    private fun request(
+        port: Int,
+        fingerprint: String,
+        method: String,
+        path: String,
+        body: String? = null,
+        cookie: String? = null,
+        host: String? = null,
+        fetchSite: String? = null
+    ): String {
+        connect(port, fingerprint).use { client ->
             val payload = body.orEmpty().toByteArray(StandardCharsets.UTF_8)
             val headers = buildString {
                 append("$method $path HTTP/1.1\r\n")

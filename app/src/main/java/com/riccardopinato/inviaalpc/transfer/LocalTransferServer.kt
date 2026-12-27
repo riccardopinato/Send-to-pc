@@ -62,7 +62,10 @@ class LocalTransferServer(
 
     private val authenticatedSessions = ConcurrentHashMap<String, BrowserSession>()
     private val clientSlots = Semaphore(MAX_CONCURRENT_CLIENTS)
+    // Guarded by this monitor. Entries remain until their launch completes.
+    private val activeClients = mutableSetOf<Socket>()
 
+    @Synchronized
     fun start(
         localIp: String,
         port: Int = 0
@@ -97,63 +100,82 @@ class LocalTransferServer(
         serverSocket = socket
         running.set(true)
 
-        scope.launch {
-            acceptLoop(socket)
+        val acceptingScope = scope
+        acceptingScope.launch {
+            acceptLoop(socket, acceptingScope)
         }
 
         return socket.localPort
     }
 
+    @Synchronized
     fun stop() {
         if (!running.compareAndSet(true, false)) return
 
         runCatching { serverSocket?.close() }
         serverSocket = null
         authenticatedSessions.clear()
+        // Blocking TLS reads/writes are not interrupted by coroutine cancellation.
+        activeClients.toList().forEach { client -> runCatching { client.close() } }
         scope.cancel()
     }
 
-    private suspend fun acceptLoop(server: ServerSocket) {
-        while (running.get()) {
+    @Synchronized
+    private fun isCurrentListener(server: ServerSocket): Boolean =
+        running.get() && serverSocket === server
+
+    @Synchronized
+    private fun registerClient(server: ServerSocket, client: Socket): Boolean {
+        if (!isCurrentListener(server) || !clientSlots.tryAcquire()) return false
+        activeClients.add(client)
+        return true
+    }
+
+    private fun releaseClient(client: Socket) {
+        runCatching { client.close() }
+        synchronized(this) {
+            if (activeClients.remove(client)) clientSlots.release()
+        }
+    }
+
+    private suspend fun acceptLoop(server: ServerSocket, acceptingScope: CoroutineScope) {
+        while (isCurrentListener(server)) {
             try {
                 val client = server.accept()
-
-                if (!clientSlots.tryAcquire()) {
-                    runCatching {
-                        client.close()
-                    }
+                if (!registerClient(server, client)) {
+                    runCatching { client.close() }
                     continue
                 }
-
-                client.soTimeout = SOCKET_TIMEOUT_MS
-                client.tcpNoDelay = true
-
-                runCatching {
-                    client.receiveBufferSize = SOCKET_BUFFER_SIZE
-                    client.sendBufferSize = SOCKET_BUFFER_SIZE
-                }
-
-                scope.launch {
-                    try {
-                        handleClient(client)
-                    } catch (error: Exception) {
-                        if (running.get()) {
-                            TlsHealthProbe.recordServerFailure(error)
-                            Log.e(TAG, "Uncaught TLS client handling failure", error)
-                        }
-                    } finally {
-                        clientSlots.release()
+                try {
+                    client.soTimeout = SOCKET_TIMEOUT_MS
+                    client.tcpNoDelay = true
+                    runCatching {
+                        client.receiveBufferSize = SOCKET_BUFFER_SIZE
+                        client.sendBufferSize = SOCKET_BUFFER_SIZE
                     }
+                    acceptingScope.launch {
+                        try {
+                            if (isCurrentListener(server)) handleClient(server, client)
+                        } catch (error: Exception) {
+                            if (isCurrentListener(server)) {
+                                TlsHealthProbe.recordServerFailure(error)
+                                Log.e(TAG, "Uncaught TLS client handling failure", error)
+                            }
+                        }
+                    }.invokeOnCompletion { releaseClient(client) }
+                } catch (error: Exception) {
+                    releaseClient(client)
+                    throw error
                 }
             } catch (error: Exception) {
-                if (!running.get()) return
+                if (!isCurrentListener(server)) return
                 TlsHealthProbe.recordServerFailure(error)
                 Log.e(TAG, "TLS accept loop failed", error)
             }
         }
     }
 
-    private fun handleClient(socket: Socket) {
+    private fun handleClient(server: ServerSocket, socket: Socket) {
         socket.use { client ->
             val sslSocket = client as? SSLSocket
                 ?: error("Local transfer listener accepted a non-TLS socket")
@@ -162,15 +184,19 @@ class LocalTransferServer(
             } catch (error: Exception) {
                 // A TLS provider can also surface Keystore/runtime errors.
                 // Keep those visible instead of silently closing the socket.
-                TlsHealthProbe.recordServerFailure(error)
-                Log.e(TAG, "Incoming TLS handshake failed", error)
+                if (isCurrentListener(server)) {
+                    TlsHealthProbe.recordServerFailure(error)
+                    Log.e(TAG, "Incoming TLS handshake failed", error)
+                }
                 return
             }
+            if (!isCurrentListener(server)) return
             val input = BufferedInputStream(client.getInputStream())
             val output = BufferedOutputStream(client.getOutputStream())
 
             try {
                 val request = readRequest(input) ?: return
+                if (!isCurrentListener(server)) return
                 val session = sessionManager.session.value
 
                 if (session == null) {
@@ -186,8 +212,10 @@ class LocalTransferServer(
                     return
                 }
 
+                val mutation = sessionManager.captureMutationScope(session.id) ?: return
+                if (!isCurrentListener(server)) return
                 if (session.isExpired()) {
-                    sessionManager.expire()
+                    sessionManager.expire(mutation)
                     sendHtml(
                         output,
                         410,
@@ -243,7 +271,8 @@ class LocalTransferServer(
                     input = input,
                     output = output,
                     clientAddress = client.inetAddress.hostAddress ?: "unknown",
-                    session = session
+                    session = session,
+                    mutation = mutation
                 )
 
                 output.flush()
@@ -267,7 +296,8 @@ class LocalTransferServer(
         input: InputStream,
         output: OutputStream,
         clientAddress: String,
-        session: TransferSession
+        session: TransferSession,
+        mutation: TransferMutationScope
     ) {
         val path = request.path
 
@@ -282,7 +312,8 @@ class LocalTransferServer(
                     !tryTrustedRootAccess(
                         request = request,
                         output = output,
-                        session = session
+                        session = session,
+                        mutation = mutation
                     )
                 ) {
                     sendHtml(
@@ -302,13 +333,14 @@ class LocalTransferServer(
                     input = input,
                     output = output,
                     clientAddress = clientAddress,
-                    session = session
+                    session = session,
+                    mutation = mutation
                 )
             }
 
             request.method == "GET" && path == "/s/" + session.token -> {
                 if (isAuthenticated(request, session)) {
-                    sessionManager.updateStatus(TransferStatus.CONNECTED)
+                    sessionManager.updateStatus(TransferStatus.CONNECTED, scope = mutation)
                     sendHtml(
                         output,
                         200,
@@ -321,11 +353,11 @@ class LocalTransferServer(
             }
 
             request.method == "POST" && path == "/auth/" + session.token -> {
-                authenticate(request, input, output, clientAddress, session)
+                authenticate(request, input, output, clientAddress, session, mutation)
             }
 
             request.method == "POST" && path == "/auth/trusted/" + session.token -> {
-                authenticateTrusted(request, input, output, session)
+                authenticateTrusted(request, input, output, session, mutation)
             }
 
             request.method == "POST" && path == "/trust/" + session.token -> {
@@ -348,7 +380,7 @@ class LocalTransferServer(
                 val itemId = path.removePrefix("/download/" + session.token + "/")
                     .substringBefore('/')
 
-                downloadItem(request, output, session, itemId)
+                downloadItem(request, output, session, itemId, mutation)
             }
 
             request.method == "POST" &&
@@ -362,7 +394,8 @@ class LocalTransferServer(
                 registerUploadBatch(
                     request,
                     input,
-                    output
+                    output,
+                    mutation
                 )
             }
 
@@ -377,7 +410,8 @@ class LocalTransferServer(
                 receiveContent(
                     request,
                     input,
-                    output
+                    output,
+                    mutation
                 )
             }
 
@@ -405,7 +439,7 @@ class LocalTransferServer(
                     return
                 }
 
-                uploadChunk(request, input, output)
+                uploadChunk(request, input, output, mutation)
             }
 
             request.method == "POST" &&
@@ -425,7 +459,7 @@ class LocalTransferServer(
                     return
                 }
 
-                uploadFile(request, input, output)
+                uploadFile(request, input, output, mutation)
             }
 
             else -> {
@@ -447,7 +481,8 @@ class LocalTransferServer(
         input: InputStream,
         output: OutputStream,
         clientAddress: String,
-        session: TransferSession
+        session: TransferSession,
+        mutation: TransferMutationScope
     ) {
         val length =
             request.contentLength
@@ -490,7 +525,8 @@ class LocalTransferServer(
         val sid = issueBrowserSession(session)
 
         sessionManager.updateStatus(
-            TransferStatus.CONNECTED
+            TransferStatus.CONNECTED,
+            scope = mutation
         )
 
         redirectToSession(
@@ -503,7 +539,8 @@ class LocalTransferServer(
     private fun tryTrustedRootAccess(
         request: HttpRequest,
         output: OutputStream,
-        session: TransferSession
+        session: TransferSession,
+        mutation: TransferMutationScope
     ): Boolean {
         val rawToken =
             cookieValue(
@@ -525,7 +562,8 @@ class LocalTransferServer(
         val sid = issueBrowserSession(session)
 
         sessionManager.updateStatus(
-            TransferStatus.CONNECTED
+            TransferStatus.CONNECTED,
+            scope = mutation
         )
 
         redirectToSession(
@@ -582,7 +620,8 @@ class LocalTransferServer(
         input: InputStream,
         output: OutputStream,
         clientAddress: String,
-        session: TransferSession
+        session: TransferSession,
+        mutation: TransferMutationScope
     ) {
         val length = request.contentLength.coerceAtMost(4096L).toInt()
         val body = readExact(input, length).toString(StandardCharsets.UTF_8)
@@ -608,7 +647,7 @@ class LocalTransferServer(
         }
 
         val sid = issueBrowserSession(session)
-        sessionManager.updateStatus(TransferStatus.CONNECTED)
+        sessionManager.updateStatus(TransferStatus.CONNECTED, scope = mutation)
 
         writeStatus(output, 303, "See Other")
         writeHeader(output, "Location", "/s/" + session.token)
@@ -627,7 +666,8 @@ class LocalTransferServer(
         request: HttpRequest,
         input: InputStream,
         output: OutputStream,
-        session: TransferSession
+        session: TransferSession,
+        mutation: TransferMutationScope
     ) {
         if (request.contentLength > 0L) {
             readExact(
@@ -662,7 +702,8 @@ class LocalTransferServer(
         val sid = issueBrowserSession(session)
 
         sessionManager.updateStatus(
-            TransferStatus.CONNECTED
+            TransferStatus.CONNECTED,
+            scope = mutation
         )
 
         writeStatus(
@@ -762,7 +803,8 @@ class LocalTransferServer(
         request: HttpRequest,
         output: OutputStream,
         session: TransferSession,
-        itemId: String
+        itemId: String,
+        mutation: TransferMutationScope
     ) {
         val item = session.sharedItems.firstOrNull { it.id == itemId }
 
@@ -951,7 +993,8 @@ class LocalTransferServer(
                             totalBytes = totalBytes,
                             bytesPerSecond = speed,
                             direction = TransferDirection.PHONE_TO_PC
-                        )
+                        ),
+                        scope = mutation
                     )
 
                     sampleBytes = 0L
@@ -972,11 +1015,13 @@ class LocalTransferServer(
                             ?: transferred,
                     direction = TransferDirection.PHONE_TO_PC,
                     contentUri = item.uri.toString(),
-                    mimeType = mime
+                    mimeType = mime,
+                    scope = mutation
                 )
             } else {
                 sessionManager.updateStatus(
-                    TransferStatus.CONNECTED
+                    TransferStatus.CONNECTED,
+                    scope = mutation
                 )
             }
         }
@@ -985,7 +1030,8 @@ class LocalTransferServer(
     private fun registerUploadBatch(
         request: HttpRequest,
         input: InputStream,
-        output: OutputStream
+        output: OutputStream,
+        mutation: TransferMutationScope
     ) {
         val length =
             request.contentLength
@@ -1041,7 +1087,8 @@ class LocalTransferServer(
             .registerExpectedBatch(
                 batchId = batchId,
                 fileCount = fileCount,
-                totalBytes = totalBytes
+                totalBytes = totalBytes,
+                scope = mutation
             )
 
         sendJson(
@@ -1054,7 +1101,8 @@ class LocalTransferServer(
     private fun receiveContent(
         request: HttpRequest,
         input: InputStream,
-        output: OutputStream
+        output: OutputStream,
+        mutation: TransferMutationScope
     ) {
         val maxEncodedBody =
             TransferLimits
@@ -1135,7 +1183,8 @@ class LocalTransferServer(
                         mimeType =
                             "text/plain",
                         textContent =
-                            rawValue
+                            rawValue,
+                        scope = mutation
                     )
             }
 
@@ -1174,7 +1223,8 @@ class LocalTransferServer(
                         mimeType =
                             "text/uri-list",
                         textContent =
-                            normalized
+                            normalized,
+                        scope = mutation
                     )
             }
 
@@ -1223,7 +1273,8 @@ class LocalTransferServer(
     private fun uploadChunk(
         request: HttpRequest,
         input: InputStream,
-        output: OutputStream
+        output: OutputStream,
+        mutation: TransferMutationScope
     ) {
         val uploadId =
             request.headers["x-upload-id"]
@@ -1364,7 +1415,8 @@ class LocalTransferServer(
                             ),
                     direction =
                         TransferDirection.PC_TO_PHONE
-                )
+                ),
+                scope = mutation
             )
 
             if (status.completed) {
@@ -1380,7 +1432,8 @@ class LocalTransferServer(
                     mimeType =
                         status.mimeType,
                     completionKey =
-                        "upload:" + uploadId
+                        "upload:" + uploadId,
+                    scope = mutation
                 )
             }
 
@@ -1497,7 +1550,8 @@ class LocalTransferServer(
     private fun uploadFile(
         request: HttpRequest,
         input: InputStream,
-        output: OutputStream
+        output: OutputStream,
+        mutation: TransferMutationScope
     ) {
         val contentLength = request.contentLength
 
@@ -1588,7 +1642,8 @@ class LocalTransferServer(
                                 totalBytes = contentLength,
                                 bytesPerSecond = transferred * 1000L / elapsed,
                                 direction = TransferDirection.PC_TO_PHONE
-                            )
+                            ),
+                            scope = mutation
                         )
 
                         lastProgressAt = now
@@ -1605,7 +1660,8 @@ class LocalTransferServer(
                 sizeBytes = transferred,
                 direction = TransferDirection.PC_TO_PHONE,
                 contentUri = destination.uri.toString(),
-                mimeType = mimeType
+                mimeType = mimeType,
+                scope = mutation
             )
 
             sendJson(
@@ -1763,11 +1819,11 @@ class LocalTransferServer(
 
         while (offset < length) {
             val read = input.read(result, offset, length - offset)
-            if (read <= 0) break
+            if (read <= 0) throw IOException("Incomplete HTTP request body")
             offset += read
         }
 
-        return if (offset == length) result else result.copyOf(offset)
+        return result
     }
 
     private fun quickCodePage(
