@@ -200,6 +200,114 @@ class LocalTransferContentInstrumentedTest {
     }
 
     @Test
+    fun browserToPhoneRecoversWhenProviderEvictsPendingItem() {
+        TransferRuntime.initialize(context)
+        val bytes = ByteArray(4096) { i -> ((i * 43 + 11) and 255).toByte() }
+        val digest = sha256(bytes)
+        val manager = TransferSessionManager(context)
+        val server = LocalTransferServer(context, manager)
+        val port = server.start("127.0.0.1")
+        val createdIds = mutableListOf<String>()
+        val prefs = context.getSharedPreferences("resumable_uploads", Context.MODE_PRIVATE)
+
+        fun stored(id: String): JSONObject? {
+            val records = JSONArray(requireNotNull(prefs.getString("uploads", "[]")))
+            return (0 until records.length()).map { records.getJSONObject(it) }
+                .singleOrNull { it.getString("id") == id }
+        }
+
+        try {
+            val session = manager.create(
+                "127.0.0.1", port, server.certificateFingerprintSha256,
+                emptyList(), null, null
+            )
+            val sid = authenticate(port, session)
+            val target = "/upload/chunk/${session.token}"
+            fun upload(id: String, offset: Int, chunk: ByteArray): Response = request(
+                port, session.tlsFingerprintSha256, "POST", target, sid,
+                mapOf(
+                    "X-Upload-Id" to id,
+                    "X-File-Size" to bytes.size.toString(),
+                    "X-Chunk-Offset" to offset.toString(),
+                    "X-File-Name" to "evicted-$id.bin",
+                    "X-File-Type" to "application/octet-stream",
+                    "X-File-Sha256" to digest
+                ), chunk
+            )
+            fun status(id: String): Response = request(
+                port, session.tlsFingerprintSha256, "GET",
+                "/upload/status/${session.token}/$id", sid
+            )
+            fun assertMissing(id: String) {
+                val result = status(id)
+                assertEquals(404, result.code)
+                val json = JSONObject(String(result.body))
+                assertEquals("upload_not_found", json.getString("error"))
+                assertEquals(0L, json.getLong("received"))
+                assertTrue(stored(id) == null)
+            }
+
+            // A nonzero offset for an unknown upload must not allocate storage.
+            val unknown = UUID.randomUUID().toString().also { createdIds.add(it) }
+            val unknownRetry = upload(unknown, 512, bytes.copyOfRange(512, 1024))
+            assertEquals(409, unknownRetry.code)
+            assertEquals(0L, JSONObject(String(unknownRetry.body)).getLong("received"))
+            assertMissing(unknown)
+
+            for (directRetry in listOf(false, true)) {
+                val id = UUID.randomUUID().toString().also { createdIds.add(it) }
+                val first = upload(id, 0, bytes.copyOfRange(0, 512))
+                assertEquals(200, first.code)
+                assertEquals(512L, JSONObject(String(first.body)).getLong("received"))
+                val pending = requireNotNull(stored(id))
+                assertTrue(!pending.getBoolean("completed"))
+                val pendingUri = Uri.parse(pending.getString("uri"))
+                // Evict only the synthetic pending item owned by this test.
+                assertEquals(1, context.contentResolver.delete(pendingUri, null, null))
+
+                if (directRetry) {
+                    // Simulate a browser that sends its stale offset before
+                    // checking status after interruption.
+                    val stale = upload(id, 512, bytes.copyOfRange(512, 1024))
+                    assertEquals(409, stale.code)
+                    assertEquals(0L, JSONObject(String(stale.body)).getLong("received"))
+                    assertTrue(stored(id) == null)
+                }
+                // A fresh browser status can now safely restart from byte zero.
+                assertMissing(id)
+                val finished = upload(id, 0, bytes)
+                assertEquals(200, finished.code)
+                val result = JSONObject(String(finished.body))
+                assertTrue(result.getBoolean("completed"))
+                assertEquals(bytes.size.toLong(), result.getLong("received"))
+                assertEquals(digest, result.getString("sha256"))
+                val savedUri = Uri.parse(requireNotNull(stored(id)).getString("uri"))
+                val actual = context.contentResolver.openInputStream(savedUri)!!.use { it.readBytes() }
+                assertArrayEquals(bytes, actual)
+                // A duplicate retry of the completed ID still returns the
+                // receipt; it cannot create a second completed history entry.
+                assertEquals(200, upload(id, 0, bytes).code)
+                assertEquals(1, manager.history.value.count {
+                    it.fileName == "evicted-$id.bin" && it.direction == TransferDirection.PC_TO_PHONE
+                })
+                // A completed receipt remains idempotent while readable,
+                // but an explicitly absent synthetic completed item is no
+                // longer advertised as available.
+                assertEquals(1, context.contentResolver.delete(savedUri, null, null))
+                assertMissing(id)
+            }
+        } finally {
+            server.stop()
+            // Never scan/delete other downloads; only exact fixture IDs.
+            createdIds.forEach { id ->
+                stored(id)?.let { record ->
+                    context.contentResolver.delete(Uri.parse(record.getString("uri")), null, null)
+                }
+            }
+        }
+    }
+
+    @Test
     fun browserToPhoneRejectsBadHashAndInvalidLink() {
         TransferRuntime.initialize(context)
         val manager = TransferSessionManager(context)

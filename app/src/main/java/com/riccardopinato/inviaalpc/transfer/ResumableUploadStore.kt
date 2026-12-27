@@ -59,20 +59,28 @@ class ResumableUploadStore(
     fun status(
         uploadId: String
     ): ResumableUploadStatus? {
-        val record =
-            records[uploadId]
-                ?: return null
+        return recoverableRecord(uploadId)?.toStatus()
+    }
 
-        if (
-            record.completed &&
-            !isCompletedRecordReadable(record)
-        ) {
+    // An unfinished checkpoint may outlive its MediaStore row (provider
+    // eviction or removal while the browser is disconnected). Only confirmed
+    // absence authorizes restarting from zero; ambiguous provider failures
+    // leave the checkpoint untouched.
+    private fun recoverableRecord(uploadId: String): Record? {
+        val record = records[uploadId] ?: return null
+        if (record.completed && isCompletedRecordReadable(record)) return record
+        if (missingPartial(Uri.parse(record.uri))) {
             records.remove(uploadId)
             persist()
             return null
         }
-
-        return record.toStatus()
+        if (record.completed) {
+            // A transient read/provider failure is not proof of deletion.
+            // Retain the completed receipt and fail this retry closed instead
+            // of allowing a second copy to be allocated at offset zero.
+            error("Upload completato temporaneamente non disponibile")
+        }
+        return record
     }
 
     @Synchronized
@@ -108,34 +116,21 @@ class ResumableUploadStore(
             "Chunk non valido"
         }
 
-        val existing =
-            records[uploadId]
+        val existing = recoverableRecord(uploadId)
+        if (existing == null && offset != 0L) {
+            // A stale direct retry cannot create a new empty partial or seek
+            // over bytes the receiver no longer has. The existing protocol
+            // tells the browser to query authoritative status and resend.
+            error("OFFSET_MISMATCH:0")
+        }
 
-        val current =
-            if (
-                existing?.completed == true &&
-                !isCompletedRecordReadable(existing)
-            ) {
-                records.remove(uploadId)
-                persist()
-
-                createRecord(
-                    uploadId = uploadId,
-                    requestedName = requestedName,
-                    mimeType = mimeType,
-                    totalBytes = totalBytes,
-                    expectedSha256 = expectedSha256
-                )
-            } else {
-                existing
-                    ?: createRecord(
-                        uploadId = uploadId,
-                        requestedName = requestedName,
-                        mimeType = mimeType,
-                        totalBytes = totalBytes,
-                        expectedSha256 = expectedSha256
-                    )
-            }
+        val current = existing ?: createRecord(
+            uploadId = uploadId,
+            requestedName = requestedName,
+            mimeType = mimeType,
+            totalBytes = totalBytes,
+            expectedSha256 = expectedSha256
+        )
 
         if (current.completed) {
             return current.toStatus()
@@ -151,7 +146,7 @@ class ResumableUploadStore(
 
         val uri = Uri.parse(current.uri)
 
-        val written =
+        val written = try {
             resolver.openFileDescriptor(uri, "rw")
                 ?.use { descriptor ->
                     FileOutputStream(descriptor.fileDescriptor)
@@ -205,6 +200,13 @@ class ResumableUploadStore(
                         }
                 }
                 ?: error("Impossibile aprire il file parziale")
+        } catch (failure: Exception) {
+            // The provider may remove the row after the preflight but before
+            // or during the write. Never translate an ambiguous I/O failure
+            // into a restart: only a confirmed missing item permits it.
+            failIfMissingPartial(uploadId, uri)
+            throw failure
+        }
 
         if (written != contentLength) {
             error("Chunk incompleto")
@@ -222,12 +224,12 @@ class ResumableUploadStore(
                 updated.expectedSha256 != null ||
                     totalBytes <= HASH_LIMIT_BYTES
 
-            val finalHash =
-                if (shouldHash) {
-                    sha256(uri)
-                } else {
-                    null
-                }
+            val finalHash = try {
+                if (shouldHash) sha256(uri) else null
+            } catch (failure: Exception) {
+                failIfMissingPartial(uploadId, uri)
+                throw failure
+            }
 
             val expected =
                 updated.expectedSha256
@@ -254,17 +256,28 @@ class ResumableUploadStore(
                 error("HASH_MISMATCH")
             }
 
-            resolver.update(
-                uri,
-                ContentValues().apply {
-                    put(
-                        MediaStore.Downloads.IS_PENDING,
-                        0
-                    )
-                },
-                null,
-                null
-            )
+            val published = try {
+                resolver.update(
+                    uri,
+                    ContentValues().apply {
+                        put(
+                            MediaStore.Downloads.IS_PENDING,
+                            0
+                        )
+                    },
+                    null,
+                    null
+                )
+            } catch (failure: Exception) {
+                failIfMissingPartial(uploadId, uri)
+                throw failure
+            }
+            if (published != 1) {
+                if (published == 0) failIfMissingPartial(uploadId, uri)
+                // Refuse to acknowledge a completed file when the provider
+                // has not confirmed publication of that exact row.
+                error("Impossibile pubblicare il file parziale")
+            }
 
             updated =
                 updated.copy(
@@ -315,6 +328,16 @@ class ResumableUploadStore(
                 null, null, null
             )?.use { it.count == 0 }
         }.getOrNull() == true
+
+    // Must run under the same store lock as the current write. Missing is
+    // conclusive only when the exact pending-inclusive query returns zero.
+    private fun failIfMissingPartial(uploadId: String, uri: Uri) {
+        if (missingPartial(uri)) {
+            records.remove(uploadId)
+            persist()
+            error("OFFSET_MISMATCH:0")
+        }
+    }
 
     @Synchronized
     fun cleanupOld(
