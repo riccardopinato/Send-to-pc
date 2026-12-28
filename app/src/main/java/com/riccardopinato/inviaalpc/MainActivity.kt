@@ -270,8 +270,8 @@ class MainActivity : ComponentActivity() {
                     }
 
                 if (uri != null) {
-                    viewModel.addUris(listOf(uri))
                     viewModel.setSection(HomeSection.SEND)
+                    viewModel.addUris(listOf(uri))
                     return
                 }
 
@@ -308,8 +308,8 @@ class MainActivity : ComponentActivity() {
                     }
 
                 if (!uris.isNullOrEmpty()) {
-                    viewModel.addUris(uris)
                     viewModel.setSection(HomeSection.SEND)
+                    viewModel.addUris(uris)
                 }
             }
         }
