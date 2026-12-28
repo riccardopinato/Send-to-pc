@@ -780,6 +780,32 @@ class LocalTransferContentInstrumentedTest {
                 window.__batchQa = 'pending';
                 window.__batchQaStage = 'initial-batch';
                 (async function() {
+                  // The stable identity must never use metadata as a substitute
+                  // for content proof. File objects below deliberately share all metadata.
+                  const sharedMeta = {lastModified: 1700000000000};
+                  const sameMetaA = new File(['AAAA'], 'same.bin', sharedMeta);
+                  const sameMetaB = new File(['BBBB'], 'same.bin', sharedMeta);
+                  const sameMetaCopy = new File(['AAAA'], 'same.bin', sharedMeta);
+                  const digestOf = async text => Array.from(new Uint8Array(
+                    await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+                  )).map(b => b.toString(16).padStart(2, '0')).join('');
+                  const shaA = await digestOf('AAAA');
+                  const shaB = await digestOf('BBBB');
+                  const verifiedA = await stableUploadId(sameMetaA, shaA);
+                  const verifiedB = await stableUploadId(sameMetaB, shaB);
+                  if (verifiedA === verifiedB ||
+                      verifiedA !== await stableUploadId(sameMetaCopy, shaA) ||
+                      !/^v2_sha256_[0-9a-f]{64}$/.test(verifiedA)) {
+                    throw Error('verified identity is not bound to content');
+                  }
+                  const ephemeralA = await stableUploadId(sameMetaA, null);
+                  const ephemeralB = await stableUploadId(sameMetaB, null);
+                  if (ephemeralA === ephemeralB ||
+                      ephemeralA !== await stableUploadId(sameMetaA, null) ||
+                      ephemeralA === await stableUploadId(sameMetaCopy, null) ||
+                      !/^v2_selection_[0-9a-f]{48}$/.test(ephemeralA)) {
+                    throw Error('unverified identity reattached another selection');
+                  }
                   const names = [];
                   const actualRunner = runUploadBatch;
                   const file = name => new File(['synthetic'], name);

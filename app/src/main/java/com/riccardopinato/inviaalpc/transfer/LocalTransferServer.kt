@@ -2067,6 +2067,9 @@ completed:${jsQuoted("browser_completed")},
 reconnecting:${jsQuoted("browser_reconnecting")},
 preparing:${jsQuoted("browser_preparing")},
 notTransferred:${jsQuoted("browser_not_transferred")},
+notTransferredRestart:${jsQuoted("browser_not_transferred_restart")},
+selectionOnly:${jsQuoted("browser_selection_only_resume")},
+identityUnavailable:${jsQuoted("browser_upload_identity_unavailable")},
 alreadyCompleted:${jsQuoted("browser_already_completed")},
 resumedFrom:${jsQuoted("browser_resumed_from")},
 integrity:${jsQuoted("browser_integrity_verified")},
@@ -2209,6 +2212,7 @@ const CHUNK_SIZE=4*1024*1024;
 const HASH_CLIENT_LIMIT=32*1024*1024;
 const MAX_BROWSER_FILES=100;
 let uploadBatchActive=false;
+const selectionUploadIds=new WeakMap();
 
 function humanBytes(v){
   if(v<1024)return v+' B';
@@ -2262,30 +2266,33 @@ function queueRow(file,index,total){
   return {row,meta,hash,pause,cancel,index,total};
 }
 
-async function stableUploadId(file){
-  const source=file.name+'|'+file.size+'|'+file.lastModified;
-
-  if(window.crypto && crypto.subtle){
-    const bytes=new TextEncoder().encode(source);
-    const digest=await crypto.subtle.digest('SHA-256',bytes);
-    return Array.from(new Uint8Array(digest))
+async function stableUploadId(file,expectedHash){
+  // A metadata-only ID can silently reattach a different file to a pending
+  // or completed upload. Use a new identity namespace and include the full
+  // content SHA only when the browser actually computed it.
+  if(expectedHash){
+    const source=JSON.stringify(['sendpc-upload-v2',file.name,file.size,file.lastModified,expectedHash]);
+    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(source));
+    return 'v2_sha256_'+Array.from(new Uint8Array(digest))
       .map(b=>b.toString(16).padStart(2,'0'))
-      .join('')
-      .slice(0,40);
+      .join('');
   }
 
-  let h1=2166136261>>>0;
-  let h2=2654435761>>>0;
-  for(let i=0;i<source.length;i++){
-    const code=source.charCodeAt(i);
-    h1^=code;
-    h1=Math.imul(h1,16777619)>>>0;
-    h2^=(code+i);
-    h2=Math.imul(h2,2246822519)>>>0;
+  // Without a complete SHA, only the same immutable File object may resume.
+  // Reselection or a new tab must start a new upload; metadata isn't proof.
+  const existing=selectionUploadIds.get(file);
+  if(existing)return existing;
+  if(!window.crypto||typeof crypto.getRandomValues!=='function'){
+    throw new Error('upload_identity_unavailable');
   }
-  const a=h1.toString(16).padStart(8,'0');
-  const b=h2.toString(16).padStart(8,'0');
-  return 'local_'+a+b+'_'+file.size.toString(36);
+
+  const bytes=new Uint8Array(24);
+  try{crypto.getRandomValues(bytes)}catch(e){throw new Error('upload_identity_unavailable')}
+  const id='v2_selection_'+Array.from(bytes)
+    .map(b=>b.toString(16).padStart(2,'0'))
+    .join('');
+  selectionUploadIds.set(file,id);
+  return id;
 }
 
 async function clientSha256(file){
@@ -2435,8 +2442,11 @@ function uploadChunk(file,state,row,expectedHash){
 }
 
 async function uploadResumable(file,row){
-  const uploadId=await stableUploadId(file);
+  row.resumeAcrossSelection=false;
   const expectedHash=await clientSha256(file);
+  row.resumeAcrossSelection=Boolean(expectedHash);
+  if(!row.resumeAcrossSelection)row.hash.textContent=I.selectionOnly;
+  const uploadId=await stableUploadId(file,expectedHash);
   const state={
     uploadId,file,offset:0,paused:false,cancelled:false,
     cancelRequest:null,xhr:null,probe:null,sent:false
@@ -2612,7 +2622,9 @@ async function runUploadBatch(files){
         row.meta.textContent=I.cancelled;
       }else{
         failed++;
-        row.meta.textContent=e.message==='hash_mismatch'?I.integrityFailed:I.notTransferred;
+        row.meta.textContent=e.message==='hash_mismatch'?I.integrityFailed:
+          e.message==='upload_identity_unavailable'?I.identityUnavailable:
+          row.resumeAcrossSelection?I.notTransferred:I.notTransferredRestart;
       }
       row.meta.className='queueMeta queueErr';
     }
