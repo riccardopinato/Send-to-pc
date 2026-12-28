@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.MediaStore
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.security.MessageDigest
@@ -23,9 +24,11 @@ data class ResumableUploadStatus(
     val sha256: String?
 )
 
-class ResumableUploadStore(
-    context: Context
+class ResumableUploadStore internal constructor(
+    context: Context,
+    private val publishOverride: ((Uri) -> Int)?
 ) {
+    constructor(context: Context) : this(context, null)
     private val app = context.applicationContext
     private val resolver = app.contentResolver
     private val prefs =
@@ -44,7 +47,11 @@ class ResumableUploadStore(
         val expectedSha256: String?,
         val finalSha256: String?,
         val completed: Boolean,
-        val updatedAtMillis: Long
+        val updatedAtMillis: Long,
+        // A final chunk is already durably staged, but publication may have
+        // committed before the provider returned. Never rewrite/delete it.
+        val publicationAttempted: Boolean = false,
+        val finalChunkSha256: String? = null
     )
 
     private val records = LinkedHashMap<String, Record>()
@@ -62,25 +69,33 @@ class ResumableUploadStore(
         return recoverableRecord(uploadId)?.toStatus()
     }
 
-    // An unfinished checkpoint may outlive its MediaStore row (provider
-    // eviction or removal while the browser is disconnected). Only confirmed
-    // absence authorizes restarting from zero; ambiguous provider failures
-    // leave the checkpoint untouched.
+    // Resolve only exact row state. Published or ambiguous rows must never
+    // be reopened as writable partials; old checkpoints may predate the fence.
     private fun recoverableRecord(uploadId: String): Record? {
         val record = records[uploadId] ?: return null
         if (record.completed && isCompletedRecordReadable(record)) return record
-        if (missingPartial(Uri.parse(record.uri))) {
-            records.remove(uploadId)
-            persist()
-            return null
+        val uri = Uri.parse(record.uri)
+        return when (rowState(uri)) {
+            RowState.ABSENT -> {
+                records.remove(uploadId)
+                persist()
+                null
+            }
+            RowState.PUBLISHED -> {
+                if (!record.completed && record.publicationAttempted &&
+                    stagedBytesVerified(record, uri)
+                ) {
+                    markCompleted(record)
+                } else {
+                    error("Upload completato temporaneamente non disponibile")
+                }
+            }
+            RowState.PENDING -> {
+                if (record.completed) error("Upload completato temporaneamente non disponibile")
+                record
+            }
+            RowState.UNKNOWN -> error("Stato upload temporaneamente non disponibile")
         }
-        if (record.completed) {
-            // A transient read/provider failure is not proof of deletion.
-            // Retain the completed receipt and fail this retry closed instead
-            // of allowing a second copy to be allocated at offset zero.
-            error("Upload completato temporaneamente non disponibile")
-        }
-        return record
     }
 
     @Synchronized
@@ -146,6 +161,21 @@ class ResumableUploadStore(
 
         val uri = Uri.parse(current.uri)
 
+        if (current.publicationAttempted) {
+            // An explicit retry may finish publication of the *same* staged
+            // final chunk, never overwrite it. A status probe stays read-only
+            // with respect to MediaStore publication.
+            require(offset + contentLength == totalBytes) { "Chunk finale non coerente" }
+            val retryHash = digestChunk(input, contentLength)
+            if (retryHash != current.finalChunkSha256) error("HASH_MISMATCH")
+            check(stagedBytesVerified(current, uri)) { "File parziale non verificabile" }
+            return publishStaged(current, uri, newlyAttempted = false).toStatus()
+        }
+
+        val chunkDigest = if (offset + contentLength == totalBytes) {
+            MessageDigest.getInstance("SHA-256")
+        } else null
+
         val written = try {
             resolver.openFileDescriptor(uri, "rw")
                 ?.use { descriptor ->
@@ -191,10 +221,14 @@ class ResumableUploadStore(
                                     )
                                 }
 
+                                chunkDigest?.update(buffer, 0, read)
                                 copied += read
                                 remaining -= read
                             }
 
+                            if (offset + copied == totalBytes) {
+                                check(channel.size() == totalBytes) { "Dimensione finale non coerente" }
+                            }
                             channel.force(false)
                             copied
                         }
@@ -213,7 +247,7 @@ class ResumableUploadStore(
         }
 
         val received = offset + written
-        var updated =
+        val updated =
             current.copy(
                 receivedBytes = received,
                 updatedAtMillis = System.currentTimeMillis()
@@ -256,36 +290,18 @@ class ResumableUploadStore(
                 error("HASH_MISMATCH")
             }
 
-            val published = try {
-                resolver.update(
-                    uri,
-                    ContentValues().apply {
-                        put(
-                            MediaStore.Downloads.IS_PENDING,
-                            0
-                        )
-                    },
-                    null,
-                    null
-                )
-            } catch (failure: Exception) {
-                failIfMissingPartial(uploadId, uri)
-                throw failure
-            }
-            if (published != 1) {
-                if (published == 0) failIfMissingPartial(uploadId, uri)
-                // Refuse to acknowledge a completed file when the provider
-                // has not confirmed publication of that exact row.
-                error("Impossibile pubblicare il file parziale")
-            }
-
-            updated =
-                updated.copy(
-                    completed = true,
-                    finalSha256 = finalHash,
-                    updatedAtMillis =
-                        System.currentTimeMillis()
-                )
+            // Persist the pre-publication offset plus proof of staged bytes
+            // before calling the external provider. If the process dies after
+            // commit, the fence survives and an exact published row can be
+            // reconciled without a duplicate or destructive retry.
+            val staged = current.copy(
+                publicationAttempted = true,
+                finalChunkSha256 = checkNotNull(chunkDigest).digest().toHex(),
+                finalSha256 = finalHash,
+                updatedAtMillis = System.currentTimeMillis()
+            )
+            records[uploadId] = staged
+            return publishStaged(staged, uri, newlyAttempted = true).toStatus()
         }
 
         records[uploadId] = updated
@@ -293,6 +309,94 @@ class ResumableUploadStore(
 
         return updated.toStatus()
     }
+
+    private fun publishStaged(
+        staged: Record,
+        uri: Uri,
+        newlyAttempted: Boolean
+    ): Record {
+        // Retry also requires a durable fence: a preceding commit could have
+        // failed before the provider was invoked.
+        persist(durable = true)
+        val published = try {
+            publishOverride?.invoke(uri) ?: resolver.update(
+                uri,
+                ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) },
+                null,
+                null
+            )
+        } catch (failure: Exception) {
+            failIfMissingPartial(staged.uploadId, uri)
+            throw failure
+        }
+        if (published != 1) {
+            if (published == 0) {
+                failIfMissingPartial(staged.uploadId, uri)
+                // A definite zero on the initial attempt permits ordinary
+                // cancellation/retry only while the exact row remains pending.
+                // A previous ambiguous attempt must never lose its fence.
+                if (newlyAttempted && rowState(uri) == RowState.PENDING) {
+                    records[staged.uploadId] = staged.copy(
+                        publicationAttempted = false,
+                        finalChunkSha256 = null,
+                        finalSha256 = null
+                    )
+                    persist(durable = true)
+                }
+            }
+            error("Impossibile pubblicare il file parziale")
+        }
+        return markCompleted(staged)
+    }
+
+    // Recovery is the first time we can acknowledge a potentially older
+    // publication. Refuse a stale/wrong-sized row or changed verified hash.
+    private fun stagedBytesVerified(record: Record, uri: Uri): Boolean =
+        runCatching {
+            val tailLength = record.totalBytes - record.receivedBytes
+            check(TransferReliabilityPolicy.isValidChunk(
+                record.totalBytes, record.receivedBytes, tailLength
+            ))
+            val tailMatches = resolver.openFileDescriptor(uri, "r")?.use { descriptor ->
+                if (descriptor.statSize != record.totalBytes) return@use false
+                FileInputStream(descriptor.fileDescriptor).use { input ->
+                    input.channel.position(record.receivedBytes)
+                    // For large files without a full digest, verify only the
+                    // staged final chunk, never reread the entire prefix.
+                    digestChunk(input, tailLength) == record.finalChunkSha256
+                }
+            } ?: false
+            tailMatches &&
+                (record.finalSha256 == null || sha256(uri) == record.finalSha256)
+        }.getOrDefault(false)
+
+    private fun markCompleted(staged: Record): Record {
+        val completed = staged.copy(
+            receivedBytes = staged.totalBytes,
+            completed = true,
+            publicationAttempted = false,
+            finalChunkSha256 = null,
+            updatedAtMillis = System.currentTimeMillis()
+        )
+        records[staged.uploadId] = completed
+        persist()
+        return completed
+    }
+
+    private fun digestChunk(input: InputStream, contentLength: Long): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(CHUNK_IO_BUFFER)
+        var remaining = contentLength
+        while (remaining > 0) {
+            val read = input.read(buffer, 0, min(remaining, buffer.size.toLong()).toInt())
+            if (read <= 0) error("Chunk interrotto")
+            digest.update(buffer, 0, read)
+            remaining -= read
+        }
+        return digest.digest().toHex()
+    }
+
+    private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
 
     @Synchronized
     fun cancel(uploadId: String): Boolean {
@@ -305,6 +409,15 @@ class ResumableUploadStore(
         if (record.completed) return false
 
         val uri = Uri.parse(record.uri)
+        when (rowState(uri)) {
+            RowState.ABSENT -> {
+                records.remove(uploadId)
+                persist()
+                return true
+            }
+            RowState.PUBLISHED, RowState.UNKNOWN -> return false
+            RowState.PENDING -> if (record.publicationAttempted) return false
+        }
         when (runCatching { resolver.delete(uri, null, null) }.getOrNull()) {
             1 -> Unit
             0 -> if (!missingPartial(uri)) return false
@@ -316,18 +429,30 @@ class ResumableUploadStore(
         return true
     }
 
-    // Zero rows deleted is ambiguous. Only an empty cursor for this exact
-    // item (including pending rows) confirms absence. Retain the checkpoint
-    // on a null cursor, permission failure or other provider exception.
-    @Suppress("DEPRECATION") // setIncludePending also works on minSdk 29.
-    private fun missingPartial(uri: Uri): Boolean =
+    private enum class RowState { ABSENT, PENDING, PUBLISHED, UNKNOWN }
+
+    // Exact pending-inclusive query. A null cursor, permission failure,
+    // unexpected multiplicity or unknown flag is not proof of absence.
+    @Suppress("DEPRECATION")
+    private fun rowState(uri: Uri): RowState =
         runCatching {
             resolver.query(
                 MediaStore.setIncludePending(uri),
-                arrayOf(MediaStore.Downloads._ID),
+                arrayOf(MediaStore.Downloads.IS_PENDING),
                 null, null, null
-            )?.use { it.count == 0 }
-        }.getOrNull() == true
+            )?.use { cursor ->
+                when {
+                    cursor.count == 0 -> RowState.ABSENT
+                    cursor.count != 1 || !cursor.moveToFirst() || cursor.isNull(0) ->
+                        RowState.UNKNOWN
+                    cursor.getInt(0) == 1 -> RowState.PENDING
+                    cursor.getInt(0) == 0 -> RowState.PUBLISHED
+                    else -> RowState.UNKNOWN
+                }
+            } ?: RowState.UNKNOWN
+        }.getOrDefault(RowState.UNKNOWN)
+
+    private fun missingPartial(uri: Uri): Boolean = rowState(uri) == RowState.ABSENT
 
     // Must run under the same store lock as the current write. Missing is
     // conclusive only when the exact pending-inclusive query returns zero.
@@ -349,21 +474,27 @@ class ResumableUploadStore(
                     KEEP_METADATA_MS
             }
 
+        var changed = false
         expired.forEach { record ->
             if (!record.completed) {
-                runCatching {
-                    resolver.delete(
-                        Uri.parse(record.uri),
-                        null,
-                        null
-                    )
+                val uri = Uri.parse(record.uri)
+                when (rowState(uri)) {
+                    RowState.UNKNOWN -> return@forEach
+                    RowState.PENDING -> {
+                        // Retain ambiguous attempts for an explicit identical
+                        // final-chunk retry. The orphan sweep must skip them.
+                        if (record.publicationAttempted) return@forEach
+                        val deleted = runCatching { resolver.delete(uri, null, null) }.getOrNull()
+                        if (deleted != 1 && !missingPartial(uri)) return@forEach
+                    }
+                    RowState.PUBLISHED, RowState.ABSENT -> Unit
                 }
             }
-
             records.remove(record.uploadId)
+            changed = true
         }
 
-        if (expired.isNotEmpty()) {
+        if (changed) {
             persist()
         }
     }
@@ -709,7 +840,7 @@ class ResumableUploadStore(
                                 "final",
                                 ""
                             ).takeIf {
-                                it.isNotBlank()
+                                it.matches(Regex("[0-9a-f]{64}"))
                             },
                         completed =
                             item.getBoolean(
@@ -718,7 +849,11 @@ class ResumableUploadStore(
                         updatedAtMillis =
                             item.getLong(
                                 "updated"
-                            )
+                            ),
+                        publicationAttempted =
+                            item.optBoolean("publicationAttempted", false),
+                        finalChunkSha256 =
+                            item.optString("finalChunkSha256", "").takeIf { it.matches(Regex("[0-9a-f]{64}")) }
                     )
 
                 records[
@@ -728,7 +863,7 @@ class ResumableUploadStore(
         }
     }
 
-    private fun persist() {
+    private fun persist(durable: Boolean = false) {
         val array = JSONArray()
 
         records.values.forEach {
@@ -778,16 +913,18 @@ class ResumableUploadStore(
                         "updated",
                         record.updatedAtMillis
                     )
+                    put("publicationAttempted", record.publicationAttempted)
+                    put("finalChunkSha256", record.finalChunkSha256 ?: JSONObject.NULL)
                 }
             )
         }
 
-        prefs.edit()
-            .putString(
-                KEY,
-                array.toString()
-            )
-            .apply()
+        val edit = prefs.edit().putString(KEY, array.toString())
+        if (durable) {
+            check(edit.commit()) { "Impossibile salvare lo stato upload" }
+        } else {
+            edit.apply()
+        }
     }
 
     companion object {

@@ -43,6 +43,302 @@ class LocalTransferContentInstrumentedTest {
         get() = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test
+    fun singleUploadCommitSurvivesLateAbortAndKeepsExactBytes() {
+        val store = ReceivedFileStore(context)
+        val bytes = byteArrayOf(7, 42, 91)
+        val d = store.create("single-commit-${UUID.randomUUID()}.bin", null)
+        try {
+            d.output.use { it.write(bytes) }
+            store.complete(d)
+            store.abort(d) // server catch after failed final ACK
+            assertEquals(0, isPending(d.uri))
+            assertArrayEquals(bytes, context.contentResolver.openInputStream(d.uri)!!.use { it.readBytes() })
+        } finally { context.contentResolver.delete(d.uri, null, null) }
+    }
+
+    @Test
+    fun singleUploadZeroRowPublicationFailsAndPendingCleanupIsSafe() {
+        val store = ReceivedFileStore(context)
+        val d = store.create("single-zero-${UUID.randomUUID()}.bin", null)
+        try {
+            d.output.use { it.write(byteArrayOf(17)) }
+            assertTrue("Zero rows must not be acknowledged", runCatching { store.complete(d) { 0 } }.isFailure)
+            assertEquals(1, isPending(d.uri))
+            store.abort(d)
+            assertTrue(isPending(d.uri) == null)
+        } finally { context.contentResolver.delete(d.uri, null, null) }
+    }
+
+    @Test
+    fun singleUploadAmbiguousCommittedPublicationMustNotDeleteDocument() {
+        val store = ReceivedFileStore(context)
+        val bytes = byteArrayOf(9, 2, 6, 5)
+        val d = store.create("single-ambiguous-${UUID.randomUUID()}.bin", null)
+        try {
+            d.output.use { it.write(bytes) }
+            val result = runCatching {
+                store.complete(d) { uri ->
+                    check(context.contentResolver.update(uri, ContentValues().apply {
+                        put(MediaStore.Downloads.IS_PENDING, 0)
+                    }, null, null) == 1)
+                    throw java.io.IOException("Synthetic lost provider acknowledgement")
+                }
+            }
+            assertTrue(result.isFailure)
+            assertEquals(0, isPending(d.uri))
+            store.abort(d)
+            assertEquals(0, isPending(d.uri))
+            assertArrayEquals(bytes, context.contentResolver.openInputStream(d.uri)!!.use { it.readBytes() })
+        } finally { context.contentResolver.delete(d.uri, null, null) }
+    }
+
+    @Test
+    fun singleUploadAmbiguousPendingPublicationAllowsLateCommit() {
+        val store = ReceivedFileStore(context)
+        val bytes = byteArrayOf(21, 8, 90)
+        val d = store.create("single-late-" + UUID.randomUUID() + ".bin", null)
+        try {
+            d.output.use { it.write(bytes) }
+            assertTrue(runCatching {
+                store.complete(d) {
+                    store.abort(d)
+                    check(isPending(d.uri) == 1)
+                    throw java.io.IOException("Synthetic provider exception before late commit")
+                }
+            }.isFailure)
+            assertEquals(1, isPending(d.uri))
+            store.abort(d)
+            assertEquals(1, isPending(d.uri))
+            assertTrue(runCatching { store.complete(d) { 1 } }.isFailure)
+            assertEquals(1, context.contentResolver.update(d.uri, ContentValues().apply {
+                put(MediaStore.Downloads.IS_PENDING, 0)
+            }, null, null))
+            store.abort(d)
+            assertEquals(0, isPending(d.uri))
+            assertArrayEquals(bytes, context.contentResolver.openInputStream(d.uri)!!.use { it.readBytes() })
+        } finally { context.contentResolver.delete(d.uri, null, null) }
+    }
+
+    @Test
+    fun singleUploadUnexpectedMultipleRowsIsAmbiguousAndRetainsPending() {
+        val store = ReceivedFileStore(context)
+        val d = store.create("single-multiple-" + UUID.randomUUID() + ".bin", null)
+        try {
+            d.output.use { it.write(byteArrayOf(2, 3)) }
+            assertTrue(runCatching { store.complete(d) { 2 } }.isFailure)
+            store.abort(d)
+            assertEquals(1, isPending(d.uri))
+        } finally { context.contentResolver.delete(d.uri, null, null) }
+    }
+
+    @Test
+    fun singleUploadAbortBeforePublicationRemovesOnlyOwnPendingRow() {
+        val store = ReceivedFileStore(context)
+        val d = store.create("single-abort-${UUID.randomUUID()}.bin", null)
+        try {
+            d.output.write(byteArrayOf(99))
+            assertEquals(1, isPending(d.uri))
+            store.abort(d)
+            assertTrue(isPending(d.uri) == null)
+            assertTrue(runCatching { store.complete(d) { 1 } }.isFailure)
+        } finally { context.contentResolver.delete(d.uri, null, null) }
+    }
+
+    @Test
+    fun resumableAmbiguousCommittedPublicationSurvivesCancelAndReload() {
+        val id = "resume-commit-" + UUID.randomUUID()
+        val bytes = byteArrayOf(21, 8, 90, 12, 49)
+        val hash = sha256(bytes)
+        var publishedUri: Uri? = null
+        val store = ResumableUploadStore(context) { uri ->
+            publishedUri = uri
+            check(publishPending(uri) == 1)
+            throw java.io.IOException("Synthetic lost resumable provider acknowledgement")
+        }
+        try {
+            val prefix = bytes.copyOfRange(0, 2)
+            val tail = bytes.copyOfRange(2, bytes.size)
+            assertEquals(2L, writeResume(store, id, bytes.size, 0, prefix, hash).receivedBytes)
+            assertTrue(runCatching { writeResume(store, id, bytes.size, 2, tail, hash) }.isFailure)
+            val uri = requireNotNull(publishedUri)
+            assertEquals(0, isPending(uri))
+            assertTrue("Late cancel must preserve committed file", !store.cancel(id))
+
+            // New store reads the durable pre-publication receipt.
+            val recreated = ResumableUploadStore(context)
+            val status = requireNotNull(recreated.status(id))
+            assertTrue(status.completed)
+            assertEquals(bytes.size.toLong(), status.receivedBytes)
+            assertEquals(uri.toString(), status.contentUri)
+            assertEquals(hash, status.sha256)
+            assertTrue(!recreated.cancel(id))
+            val retry = writeResume(recreated, id, bytes.size, 2, tail, hash)
+            assertEquals(uri.toString(), retry.contentUri)
+            assertArrayEquals(bytes, context.contentResolver.openInputStream(uri)!!.use { it.readBytes() })
+        } finally {
+            publishedUri?.let { context.contentResolver.delete(it, null, null) }
+            runCatching { ResumableUploadStore(context).status(id) }
+        }
+    }
+
+    @Test
+    fun resumableAmbiguousPendingPublicationAllowsIdenticalRetryWithoutRewrite() {
+        val id = "resume-pending-" + UUID.randomUUID()
+        val bytes = byteArrayOf(7, 42, 91, 13)
+        val hash = sha256(bytes)
+        var pendingUri: Uri? = null
+        val store = ResumableUploadStore(context) { uri ->
+            pendingUri = uri
+            check(isPending(uri) == 1)
+            throw java.io.IOException("Synthetic ambiguous pending publication")
+        }
+        try {
+            val prefix = bytes.copyOfRange(0, 2)
+            val tail = bytes.copyOfRange(2, bytes.size)
+            writeResume(store, id, bytes.size, 0, prefix, hash)
+            assertTrue(runCatching { writeResume(store, id, bytes.size, 2, tail, hash) }.isFailure)
+            val uri = requireNotNull(pendingUri)
+            assertTrue(!store.cancel(id))
+            assertEquals(1, isPending(uri))
+
+            val recreated = ResumableUploadStore(context)
+            val status = requireNotNull(recreated.status(id))
+            assertTrue(!status.completed)
+            assertEquals(2L, status.receivedBytes)
+            assertTrue("Uncertain publication stays fenced after reload", !recreated.cancel(id))
+            assertTrue(runCatching {
+                writeResume(recreated, id, bytes.size, 2, byteArrayOf(1, 2), hash)
+            }.exceptionOrNull()?.message == "HASH_MISMATCH")
+            assertEquals(1, isPending(uri))
+            val retry = writeResume(recreated, id, bytes.size, 2, tail, hash)
+            assertTrue(retry.completed)
+            assertEquals(uri.toString(), retry.contentUri)
+            assertEquals(hash, retry.sha256)
+            assertEquals(0, isPending(uri))
+            assertArrayEquals(bytes, context.contentResolver.openInputStream(uri)!!.use { it.readBytes() })
+        } finally {
+            pendingUri?.let { context.contentResolver.delete(it, null, null) }
+            runCatching { ResumableUploadStore(context).status(id) }
+        }
+    }
+
+    @Test
+    fun resumableConfirmedZeroPublicationStillAllowsOrdinaryCancel() {
+        val id = "resume-zero-" + UUID.randomUUID()
+        val bytes = byteArrayOf(11, 12)
+        var pendingUri: Uri? = null
+        val store = ResumableUploadStore(context) { uri ->
+            pendingUri = uri
+            0
+        }
+        try {
+            assertTrue(runCatching { writeResume(store, id, bytes.size, 0, bytes, sha256(bytes)) }.isFailure)
+            val uri = requireNotNull(pendingUri)
+            assertEquals(1, isPending(uri))
+            assertTrue(store.cancel(id))
+            assertTrue(isPending(uri) == null)
+            assertTrue(store.status(id) == null)
+        } finally {
+            pendingUri?.let { context.contentResolver.delete(it, null, null) }
+        }
+    }
+
+    @Test
+    fun resumableLargePendingAlteredTailCannotBePublished() {
+        assertLargeAmbiguousTailRejected(published = false)
+    }
+
+    @Test
+    fun resumableLargePublishedAlteredTailCannotBeAcknowledged() {
+        assertLargeAmbiguousTailRejected(published = true)
+    }
+
+    private fun assertLargeAmbiguousTailRejected(published: Boolean) {
+        val id = "resume-large-" + UUID.randomUUID()
+        val offset = 256L * 1024 * 1024
+        val tail = byteArrayOf(21, 8, 90)
+        val total = offset + tail.size
+        val resolver = context.contentResolver
+        var fixtureUri: Uri? = null
+        fun write(store: ResumableUploadStore, off: Long, bytes: ByteArray) =
+            store.writeChunk(id, "$id.bin", "application/octet-stream", total, off,
+                bytes.inputStream(), bytes.size.toLong(), null)
+        try {
+            // Obtain the real pending MediaStore row through the production
+            // store, then sparse-seed its already received prefix so this
+            // regression needs neither a 256 MiB allocation nor a full read.
+            write(ResumableUploadStore(context), 0L, byteArrayOf(1))
+            val prefs = context.getSharedPreferences("resumable_uploads", Context.MODE_PRIVATE)
+            val records = JSONArray(prefs.getString("uploads", "[]"))
+            val entry = (0 until records.length())
+                .map { records.getJSONObject(it) }
+                .single { it.getString("id") == id }
+            val uri = Uri.parse(entry.getString("uri"))
+            fixtureUri = uri
+            fun writeAt(position: Long, byte: Byte) {
+                val fd = requireNotNull(resolver.openFileDescriptor(uri, "rw"))
+                fd.use {
+                    java.io.FileOutputStream(it.fileDescriptor).use { output ->
+                        output.channel.position(position)
+                        output.write(byte.toInt())
+                    }
+                }
+            }
+            writeAt(offset - 1L, 0)
+            entry.put("received", offset)
+            assertTrue(prefs.edit().putString("uploads", records.toString()).commit())
+            val first = ResumableUploadStore(context) {
+                if (published) check(publishPending(it) == 1)
+                throw java.io.IOException("Synthetic ambiguous large-file publication")
+            }
+            assertTrue(runCatching { write(first, offset, tail) }.isFailure)
+            assertEquals(total, resolver.openFileDescriptor(uri, "r")!!.use { it.statSize })
+            writeAt(offset + 1L, 99)
+            val recreated = ResumableUploadStore(context)
+            assertTrue(!recreated.cancel(id))
+            if (published) {
+                assertTrue(runCatching { recreated.status(id) }.isFailure)
+            } else {
+                assertTrue(runCatching { write(recreated, offset, tail) }.isFailure)
+            }
+            assertEquals(if (published) 0 else 1, isPending(uri))
+            assertEquals(total, resolver.openFileDescriptor(uri, "r")!!.use { it.statSize })
+            resolver.openFileDescriptor(uri, "r")!!.use { fd ->
+                java.io.FileInputStream(fd.fileDescriptor).use { input ->
+                    input.channel.position(offset + 1L)
+                    assertEquals(99, input.read())
+                }
+            }
+        } finally {
+            fixtureUri?.let { resolver.delete(it, null, null) }
+            runCatching { ResumableUploadStore(context).status(id) }
+        }
+    }
+
+    private fun publishPending(uri: Uri): Int =
+        context.contentResolver.update(uri, ContentValues().apply {
+            put(MediaStore.Downloads.IS_PENDING, 0)
+        }, null, null)
+
+    private fun writeResume(
+        store: ResumableUploadStore,
+        id: String,
+        total: Int,
+        offset: Int,
+        chunk: ByteArray,
+        hash: String
+    ): ResumableUploadStatus = store.writeChunk(
+        id, "$id.bin", "application/octet-stream", total.toLong(), offset.toLong(),
+        chunk.inputStream(), chunk.size.toLong(), hash
+    )
+
+    @Suppress("DEPRECATION")
+    private fun isPending(uri: Uri): Int? =
+        requireNotNull(context.contentResolver.query(MediaStore.setIncludePending(uri),
+            arrayOf(MediaStore.MediaColumns.IS_PENDING), null, null, null
+        )).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else null }
+
+    @Test
     fun phoneToBrowserDownloadIsByteExactAndSupportsRange() {
         TransferRuntime.initialize(context)
         val data = ByteArray(4096) { i -> ((i * 97 + 13) and 255).toByte() }
@@ -78,6 +374,93 @@ class LocalTransferContentInstrumentedTest {
                 it.direction == TransferDirection.PHONE_TO_PC &&
                     it.fileName == item.displayName
             })
+        } finally {
+            server.stop()
+            context.contentResolver.delete(uri, null, null)
+        }
+    }
+
+    @Test
+    fun phoneDownloadTailNeverCompletesButWhole200And206Do() {
+        TransferRuntime.initialize(context)
+        val data = ByteArray(4096) { i -> ((i * 97 + 13) and 255).toByte() }
+        val uri = makeMediaStoreFile(data)
+        val manager = TransferSessionManager(context)
+        val server = LocalTransferServer(context, manager)
+        val port = server.start("127.0.0.1")
+        try {
+            val item = SharedItem(
+                id = "qa-source", uri = uri, displayName = "range-${UUID.randomUUID()}.bin",
+                mimeType = "application/octet-stream", sizeBytes = data.size.toLong()
+            )
+            val session = manager.create(
+                "127.0.0.1", port, server.certificateFingerprintSha256,
+                listOf(item), null, null
+            )
+            val sid = authenticate(port, session)
+            fun historyCount() = manager.history.value.count { it.sessionId == session.id }
+            repeat(2) {
+                val tail = rawDownload(port, session, item, sid, "bytes=4095-4095")
+                assertEquals(206, tail.code)
+                assertEquals("bytes 4095-4095/4096", tail.headers["content-range"])
+                assertArrayEquals(data.copyOfRange(4095, 4096), tail.body)
+                assertEquals(0, historyCount())
+                assertEquals(0, manager.operationSummary.value!!.completedFiles)
+                assertEquals(0L, manager.operationSummary.value!!.completedBytes)
+            }
+            val prefix = rawDownload(port, session, item, sid, "bytes=0-99")
+            assertEquals(206, prefix.code)
+            assertArrayEquals(data.copyOfRange(0, 100), prefix.body)
+            assertEquals(0, historyCount())
+
+            val whole206 = rawDownload(port, session, item, sid, "bytes=0-4095")
+            assertEquals(206, whole206.code)
+            assertEquals("bytes 0-4095/4096", whole206.headers["content-range"])
+            assertArrayEquals(data, whole206.body)
+            assertEquals(1, historyCount())
+            assertEquals(1, manager.operationSummary.value!!.completedFiles)
+            assertEquals(4096L, manager.operationSummary.value!!.completedBytes)
+
+            val full200 = rawDownload(port, session, item, sid)
+            assertEquals(200, full200.code)
+            assertArrayEquals(data, full200.body)
+            assertEquals(2, historyCount())
+            assertEquals(2, manager.operationSummary.value!!.completedFiles)
+            assertEquals(8192L, manager.operationSummary.value!!.completedBytes)
+        } finally {
+            server.stop()
+            context.contentResolver.delete(uri, null, null)
+        }
+    }
+
+    @Test
+    fun shortPhoneDownloadDoesNotAppendAnHttpErrorOrRecordCompletion() {
+        TransferRuntime.initialize(context)
+        val data = byteArrayOf(21, 8, 90, 12, 49)
+        val uri = makeMediaStoreFile(data)
+        val manager = TransferSessionManager(context)
+        val server = LocalTransferServer(context, manager)
+        val port = server.start("127.0.0.1")
+        try {
+            // The provider file is shorter than its captured selection length.
+            // Read until real TLS EOF, not an HTTP Content-Length wrapper.
+            val item = SharedItem(
+                id = "qa-short", uri = uri, displayName = "short-${UUID.randomUUID()}.bin",
+                mimeType = "application/octet-stream", sizeBytes = 100L
+            )
+            val session = manager.create(
+                "127.0.0.1", port, server.certificateFingerprintSha256,
+                listOf(item), null, null
+            )
+            val sid = authenticate(port, session)
+            val short = rawDownload(port, session, item, sid)
+            assertEquals(200, short.code)
+            assertEquals("100", short.headers["content-length"])
+            assertArrayEquals(data, short.body)
+            assertTrue(manager.history.value.none { it.sessionId == session.id })
+            assertEquals(0, manager.operationSummary.value!!.completedFiles)
+            assertEquals(0L, manager.operationSummary.value!!.completedBytes)
+            assertEquals(TransferStatus.CONNECTED, manager.session.value!!.status)
         } finally {
             server.stop()
             context.contentResolver.delete(uri, null, null)
@@ -700,15 +1083,7 @@ class LocalTransferContentInstrumentedTest {
         val body: ByteArray
     )
 
-    private fun request(
-        port: Int,
-        fingerprint: String,
-        method: String,
-        path: String,
-        cookie: String? = null,
-        headers: Map<String, String> = emptyMap(),
-        body: ByteArray? = null
-    ): Response {
+    private fun pinnedTlsContext(fingerprint: String): SSLContext {
         val pin = object : X509TrustManager {
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
             override fun checkClientTrusted(
@@ -727,6 +1102,57 @@ class LocalTransferContentInstrumentedTest {
         }
         val tls = SSLContext.getInstance("TLS")
         tls.init(null, arrayOf(pin), null)
+        return tls
+    }
+
+    private fun rawDownload(
+        port: Int,
+        session: TransferSession,
+        item: SharedItem,
+        cookie: String,
+        range: String? = null
+    ): Response {
+        val tls = pinnedTlsContext(session.tlsFingerprintSha256)
+        val bytes = (tls.socketFactory.createSocket("127.0.0.1", port) as javax.net.ssl.SSLSocket).use { socket ->
+            socket.soTimeout = 12_000
+            socket.startHandshake()
+            val request = buildString {
+                append("GET /download/${session.token}/${item.id} HTTP/1.1\r\n")
+                append("Host: 127.0.0.1:$port\r\n")
+                append("Cookie: $cookie\r\n")
+                append("Connection: close\r\n")
+                range?.let { append("Range: $it\r\n") }
+                append("\r\n")
+            }
+            socket.outputStream.apply {
+                write(request.toByteArray(StandardCharsets.US_ASCII))
+                flush()
+            }
+            socket.inputStream.readBytes()
+        }
+        // ISO-8859-1 maps every byte exactly, so the separator index
+        // corresponds to the original binary response offset.
+        val headerAndBody = bytes.toString(StandardCharsets.ISO_8859_1)
+        val split = headerAndBody.indexOf("\r\n\r\n")
+        check(split >= 0)
+        val lines = headerAndBody.substring(0, split).split("\r\n")
+        val code = lines.first().split(' ')[1].toInt()
+        val headers = lines.drop(1).associate {
+            it.substringBefore(':').lowercase() to it.substringAfter(':').trim()
+        }
+        return Response(code, headers, bytes.copyOfRange(split + 4, bytes.size))
+    }
+
+    private fun request(
+        port: Int,
+        fingerprint: String,
+        method: String,
+        path: String,
+        cookie: String? = null,
+        headers: Map<String, String> = emptyMap(),
+        body: ByteArray? = null
+    ): Response {
+        val tls = pinnedTlsContext(fingerprint)
         val connection = URL("https://127.0.0.1:$port$path")
             .openConnection() as HttpsURLConnection
         try {

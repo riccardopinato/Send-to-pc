@@ -59,6 +59,7 @@ class LocalTransferServer(
     private val resumableUploadStore = ResumableUploadStore(context)
     private val trustedDeviceStore = TransferRuntime.trustedDeviceStore
     private data class BrowserSession(val transferId: String, val expiresAtMillis: Long)
+    private class DownloadResponseFailure(cause: Exception) : IOException(cause)
 
     private val authenticatedSessions = ConcurrentHashMap<String, BrowserSession>()
     private val clientSlots = Semaphore(MAX_CONCURRENT_CLIENTS)
@@ -193,6 +194,7 @@ class LocalTransferServer(
             if (!isCurrentListener(server)) return
             val input = BufferedInputStream(client.getInputStream())
             val output = BufferedOutputStream(client.getOutputStream())
+            var downloadOutput: DownloadResponseOutput? = null
 
             try {
                 val request = readRequest(input) ?: return
@@ -266,27 +268,44 @@ class LocalTransferServer(
                     return
                 }
 
+                // Only the download route owns its response transport lifecycle.
+                if (request.method == "GET" &&
+                    request.path.startsWith("/download/" + session.token + "/")
+                ) {
+                    downloadOutput = DownloadResponseOutput(output)
+                }
                 route(
                     request = request,
                     input = input,
-                    output = output,
+                    output = downloadOutput ?: output,
                     clientAddress = client.inetAddress.hostAddress ?: "unknown",
                     session = session,
                     mutation = mutation
                 )
 
-                output.flush()
+                if (downloadOutput == null) output.flush()
+            } catch (error: DownloadResponseFailure) {
+                // Headers may already be on the wire. Never append an HTTP
+                // error response to a partially written binary download.
+                Log.w(TAG, "Download response interrupted", error)
             } catch (error: SSLException) {
                 Log.e(TAG, "TLS session failed after handshake", error)
             } catch (error: Exception) {
                 Log.w(TAG, "Local HTTP request failed", error)
-                runCatching {
-                    sendJson(output, 400, """{"error":"bad_request"}""")
+                // Once any download bytes have been attempted, even a failed
+                // write may have reached the peer. Never append another response.
+                if (downloadOutput?.started != true) {
+                    runCatching {
+                        sendJson(downloadOutput ?: output, 400, """{"error":"bad_request"}""")
+                    }
                 }
             } finally {
                 // In particular, 421/403/503/410 responses return early
                 // before route() and must still reach the browser.
-                runCatching { output.flush() }
+                runCatching {
+                    val download = downloadOutput
+                    if (download != null) download.finish() else output.flush()
+                }
             }
         }
     }
@@ -814,13 +833,6 @@ class LocalTransferServer(
         }
 
         val resolver = context.contentResolver
-        val stream = resolver.openInputStream(item.uri)
-
-        if (stream == null) {
-            sendJson(output, 404, """{"error":"cannot_open_file"}""")
-            return
-        }
-
         val mime = item.mimeType
             ?: resolver.getType(item.uri)
             ?: "application/octet-stream"
@@ -867,7 +879,6 @@ class LocalTransferServer(
                 "close"
             )
             endHeaders(output)
-            stream.close()
             return
         }
 
@@ -885,145 +896,124 @@ class LocalTransferServer(
                 null
             }
 
-        writeStatus(
-            output,
-            if (range != null) 206 else 200,
-            if (range != null) "Partial Content" else "OK"
-        )
-        writeHeader(output, "Content-Type", mime)
-        writeHeader(
-            output,
-            "Accept-Ranges",
-            "bytes"
-        )
-        writeHeader(
-            output,
-            "Content-Disposition",
-            "attachment; filename*=UTF-8''" + encodedName
-        )
-
-        if (
-            range != null &&
-            totalBytes != null
-        ) {
-            writeHeader(
-                output,
-                "Content-Range",
-                "bytes " +
-                    start +
-                    "-" +
-                    range.last +
-                    "/" +
-                    totalBytes
-            )
+        val stream = resolver.openInputStream(item.uri)
+        if (stream == null) {
+            sendJson(output, 404, """{"error":"cannot_open_file"}""")
+            return
         }
+        var headersStarted = false
+        var sampleBytes = 0L
+        var sampleAt = System.currentTimeMillis()
+        val result = try {
+            DownloadResponseBody.send(
+                source = stream,
+                output = output,
+                start = start,
+                responseLength = responseLength,
+                totalBytes = totalBytes,
+                bufferSize = BUFFER_SIZE,
+                onHeaders = {
+                    headersStarted = true
+                    writeStatus(
+                        output,
+                        if (range != null) 206 else 200,
+                        if (range != null) "Partial Content" else "OK"
+                    )
+                    writeHeader(output, "Content-Type", mime)
+                    writeHeader(
+                        output,
+                        "Accept-Ranges",
+                        "bytes"
+                    )
+                    writeHeader(
+                        output,
+                        "Content-Disposition",
+                        "attachment; filename*=UTF-8''" + encodedName
+                    )
 
-        responseLength?.let {
-            writeHeader(
-                output,
-                "Content-Length",
-                it.toString()
-            )
-        } ?: totalBytes?.let {
-            writeHeader(
-                output,
-                "Content-Length",
-                it.toString()
-            )
-        }
-
-        securityHeaders(output)
-        writeHeader(output, "Connection", "close")
-        endHeaders(output)
-
-        stream.use { source ->
-            skipFully(source, start)
-
-            val buffer = ByteArray(BUFFER_SIZE)
-            var transferred = start
-            var remaining = responseLength
-            var sampleBytes = 0L
-            var sampleAt = System.currentTimeMillis()
-
-            while (
-                remaining == null ||
-                remaining > 0L
-            ) {
-                val wanted =
-                    if (remaining == null) {
-                        buffer.size
-                    } else {
-                        min(
-                            remaining,
-                            buffer.size.toLong()
-                        ).toInt()
+                    if (
+                        range != null &&
+                        totalBytes != null
+                    ) {
+                        writeHeader(
+                            output,
+                            "Content-Range",
+                            "bytes " +
+                                start +
+                                "-" +
+                                range.last +
+                                "/" +
+                                totalBytes
+                        )
                     }
 
-                val read =
-                    source.read(
-                        buffer,
-                        0,
-                        wanted
-                    )
+                    responseLength?.let {
+                        writeHeader(
+                            output,
+                            "Content-Length",
+                            it.toString()
+                        )
+                    } ?: totalBytes?.let {
+                        writeHeader(
+                            output,
+                            "Content-Length",
+                            it.toString()
+                        )
+                    }
 
-                if (read <= 0) break
-
-                output.write(buffer, 0, read)
-                transferred += read
-                sampleBytes += read
-                remaining =
-                    remaining?.minus(read.toLong())
-
-                val now = System.currentTimeMillis()
-                val elapsed = now - sampleAt
-
-                if (elapsed >= 500L) {
-                    val speed =
-                        if (elapsed > 0L) {
-                            sampleBytes * 1000L / elapsed
-                        } else {
-                            0L
-                        }
-
-                    sessionManager.updateProgress(
-                        TransferProgress(
-                            itemId = item.id,
-                            fileName = item.displayName,
-                            transferredBytes = transferred,
-                            totalBytes = totalBytes,
-                            bytesPerSecond = speed,
-                            direction = TransferDirection.PHONE_TO_PC
-                        ),
-                        scope = mutation
-                    )
-
-                    sampleBytes = 0L
-                    sampleAt = now
+                    securityHeaders(output)
+                    writeHeader(output, "Connection", "close")
+                    endHeaders(output)
+                },
+                onProgress = { sent, read ->
+                    sampleBytes += read
+                    val now = System.currentTimeMillis()
+                    val elapsed = now - sampleAt
+                    if (elapsed >= 500L) {
+                        val speed = sampleBytes * 1000L / elapsed
+                        sessionManager.updateProgress(
+                            TransferProgress(
+                                itemId = item.id,
+                                fileName = item.displayName,
+                                transferredBytes = sent,
+                                totalBytes = totalBytes,
+                                bytesPerSecond = speed,
+                                direction = TransferDirection.PHONE_TO_PC
+                            ),
+                            scope = mutation
+                        )
+                        sampleBytes = 0L
+                        sampleAt = now
+                    }
                 }
-            }
+            )
+        } catch (error: Exception) {
+            sessionManager.updateStatus(TransferStatus.CONNECTED, scope = mutation)
+            if (!headersStarted) throw error
+            // A second HTTP response would append JSON to a truncated binary
+            // body, possibly disguising the missing bytes. Close this response.
+            throw DownloadResponseFailure(error)
+        }
 
-            output.flush()
-
-            if (
-                totalBytes == null ||
-                transferred >= totalBytes
-            ) {
+        try {
+            if (result.wholeFileServed) {
                 sessionManager.completeTransfer(
                     fileName = item.displayName,
-                    sizeBytes =
-                        totalBytes
-                            ?: transferred,
+                    sizeBytes = result.sentBytes,
                     direction = TransferDirection.PHONE_TO_PC,
                     contentUri = item.uri.toString(),
                     mimeType = mime,
                     scope = mutation
                 )
             } else {
-                sessionManager.updateStatus(
-                    TransferStatus.CONNECTED,
-                    scope = mutation
-                )
+                // A valid 206 that serves only part of the file is not an error,
+                // but is also not a receipt for the unobserved remainder.
+                sessionManager.updateStatus(TransferStatus.CONNECTED, scope = mutation)
             }
+        } catch (error: Exception) {
+            // Response bytes were already committed; a history/status error
+            // also must not append a second HTTP response.
+            throw DownloadResponseFailure(error)
         }
     }
 
@@ -1772,29 +1762,6 @@ class LocalTransferServer(
             headers = headers,
             contentLength = contentLength
         )
-    }
-
-    private fun skipFully(
-        input: InputStream,
-        bytes: Long
-    ) {
-        var remaining = bytes
-
-        while (remaining > 0L) {
-            val skipped =
-                input.skip(remaining)
-
-            if (skipped > 0L) {
-                remaining -= skipped
-                continue
-            }
-
-            if (input.read() == -1) {
-                break
-            }
-
-            remaining--
-        }
     }
 
     private fun parseUrlEncoded(body: String): Map<String, String> {
