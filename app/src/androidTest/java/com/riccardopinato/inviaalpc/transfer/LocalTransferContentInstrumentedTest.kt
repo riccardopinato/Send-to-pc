@@ -381,6 +381,93 @@ class LocalTransferContentInstrumentedTest {
     }
 
     @Test
+    fun phoneDownloadTailNeverCompletesButWhole200And206Do() {
+        TransferRuntime.initialize(context)
+        val data = ByteArray(4096) { i -> ((i * 97 + 13) and 255).toByte() }
+        val uri = makeMediaStoreFile(data)
+        val manager = TransferSessionManager(context)
+        val server = LocalTransferServer(context, manager)
+        val port = server.start("127.0.0.1")
+        try {
+            val item = SharedItem(
+                id = "qa-source", uri = uri, displayName = "range-${UUID.randomUUID()}.bin",
+                mimeType = "application/octet-stream", sizeBytes = data.size.toLong()
+            )
+            val session = manager.create(
+                "127.0.0.1", port, server.certificateFingerprintSha256,
+                listOf(item), null, null
+            )
+            val sid = authenticate(port, session)
+            fun historyCount() = manager.history.value.count { it.sessionId == session.id }
+            repeat(2) {
+                val tail = rawDownload(port, session, item, sid, "bytes=4095-4095")
+                assertEquals(206, tail.code)
+                assertEquals("bytes 4095-4095/4096", tail.headers["content-range"])
+                assertArrayEquals(data.copyOfRange(4095, 4096), tail.body)
+                assertEquals(0, historyCount())
+                assertEquals(0, manager.operationSummary.value!!.completedFiles)
+                assertEquals(0L, manager.operationSummary.value!!.completedBytes)
+            }
+            val prefix = rawDownload(port, session, item, sid, "bytes=0-99")
+            assertEquals(206, prefix.code)
+            assertArrayEquals(data.copyOfRange(0, 100), prefix.body)
+            assertEquals(0, historyCount())
+
+            val whole206 = rawDownload(port, session, item, sid, "bytes=0-4095")
+            assertEquals(206, whole206.code)
+            assertEquals("bytes 0-4095/4096", whole206.headers["content-range"])
+            assertArrayEquals(data, whole206.body)
+            assertEquals(1, historyCount())
+            assertEquals(1, manager.operationSummary.value!!.completedFiles)
+            assertEquals(4096L, manager.operationSummary.value!!.completedBytes)
+
+            val full200 = rawDownload(port, session, item, sid)
+            assertEquals(200, full200.code)
+            assertArrayEquals(data, full200.body)
+            assertEquals(2, historyCount())
+            assertEquals(2, manager.operationSummary.value!!.completedFiles)
+            assertEquals(8192L, manager.operationSummary.value!!.completedBytes)
+        } finally {
+            server.stop()
+            context.contentResolver.delete(uri, null, null)
+        }
+    }
+
+    @Test
+    fun shortPhoneDownloadDoesNotAppendAnHttpErrorOrRecordCompletion() {
+        TransferRuntime.initialize(context)
+        val data = byteArrayOf(21, 8, 90, 12, 49)
+        val uri = makeMediaStoreFile(data)
+        val manager = TransferSessionManager(context)
+        val server = LocalTransferServer(context, manager)
+        val port = server.start("127.0.0.1")
+        try {
+            // The provider file is shorter than its captured selection length.
+            // Read until real TLS EOF, not an HTTP Content-Length wrapper.
+            val item = SharedItem(
+                id = "qa-short", uri = uri, displayName = "short-${UUID.randomUUID()}.bin",
+                mimeType = "application/octet-stream", sizeBytes = 100L
+            )
+            val session = manager.create(
+                "127.0.0.1", port, server.certificateFingerprintSha256,
+                listOf(item), null, null
+            )
+            val sid = authenticate(port, session)
+            val short = rawDownload(port, session, item, sid)
+            assertEquals(200, short.code)
+            assertEquals("100", short.headers["content-length"])
+            assertArrayEquals(data, short.body)
+            assertTrue(manager.history.value.none { it.sessionId == session.id })
+            assertEquals(0, manager.operationSummary.value!!.completedFiles)
+            assertEquals(0L, manager.operationSummary.value!!.completedBytes)
+            assertEquals(TransferStatus.CONNECTED, manager.session.value!!.status)
+        } finally {
+            server.stop()
+            context.contentResolver.delete(uri, null, null)
+        }
+    }
+
+    @Test
     fun browserToPhoneResumesAfterOffsetConflictAndChecksSha256() {
         TransferRuntime.initialize(context)
         val bytes = ByteArray(4096) { i -> ((i * 41 + 7) and 255).toByte() }
@@ -996,15 +1083,7 @@ class LocalTransferContentInstrumentedTest {
         val body: ByteArray
     )
 
-    private fun request(
-        port: Int,
-        fingerprint: String,
-        method: String,
-        path: String,
-        cookie: String? = null,
-        headers: Map<String, String> = emptyMap(),
-        body: ByteArray? = null
-    ): Response {
+    private fun pinnedTlsContext(fingerprint: String): SSLContext {
         val pin = object : X509TrustManager {
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
             override fun checkClientTrusted(
@@ -1023,6 +1102,57 @@ class LocalTransferContentInstrumentedTest {
         }
         val tls = SSLContext.getInstance("TLS")
         tls.init(null, arrayOf(pin), null)
+        return tls
+    }
+
+    private fun rawDownload(
+        port: Int,
+        session: TransferSession,
+        item: SharedItem,
+        cookie: String,
+        range: String? = null
+    ): Response {
+        val tls = pinnedTlsContext(session.tlsFingerprintSha256)
+        val bytes = (tls.socketFactory.createSocket("127.0.0.1", port) as javax.net.ssl.SSLSocket).use { socket ->
+            socket.soTimeout = 12_000
+            socket.startHandshake()
+            val request = buildString {
+                append("GET /download/${session.token}/${item.id} HTTP/1.1\r\n")
+                append("Host: 127.0.0.1:$port\r\n")
+                append("Cookie: $cookie\r\n")
+                append("Connection: close\r\n")
+                range?.let { append("Range: $it\r\n") }
+                append("\r\n")
+            }
+            socket.outputStream.apply {
+                write(request.toByteArray(StandardCharsets.US_ASCII))
+                flush()
+            }
+            socket.inputStream.readBytes()
+        }
+        // ISO-8859-1 maps every byte exactly, so the separator index
+        // corresponds to the original binary response offset.
+        val headerAndBody = bytes.toString(StandardCharsets.ISO_8859_1)
+        val split = headerAndBody.indexOf("\r\n\r\n")
+        check(split >= 0)
+        val lines = headerAndBody.substring(0, split).split("\r\n")
+        val code = lines.first().split(' ')[1].toInt()
+        val headers = lines.drop(1).associate {
+            it.substringBefore(':').lowercase() to it.substringAfter(':').trim()
+        }
+        return Response(code, headers, bytes.copyOfRange(split + 4, bytes.size))
+    }
+
+    private fun request(
+        port: Int,
+        fingerprint: String,
+        method: String,
+        path: String,
+        cookie: String? = null,
+        headers: Map<String, String> = emptyMap(),
+        body: ByteArray? = null
+    ): Response {
+        val tls = pinnedTlsContext(fingerprint)
         val connection = URL("https://127.0.0.1:$port$path")
             .openConnection() as HttpsURLConnection
         try {
