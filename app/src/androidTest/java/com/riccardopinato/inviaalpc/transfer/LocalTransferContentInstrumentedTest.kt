@@ -43,6 +43,114 @@ class LocalTransferContentInstrumentedTest {
         get() = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test
+    fun singleUploadCommitSurvivesLateAbortAndKeepsExactBytes() {
+        val store = ReceivedFileStore(context)
+        val bytes = byteArrayOf(7, 42, 91)
+        val d = store.create("single-commit-${UUID.randomUUID()}.bin", null)
+        try {
+            d.output.use { it.write(bytes) }
+            store.complete(d)
+            store.abort(d) // server catch after failed final ACK
+            assertEquals(0, isPending(d.uri))
+            assertArrayEquals(bytes, context.contentResolver.openInputStream(d.uri)!!.use { it.readBytes() })
+        } finally { context.contentResolver.delete(d.uri, null, null) }
+    }
+
+    @Test
+    fun singleUploadZeroRowPublicationFailsAndPendingCleanupIsSafe() {
+        val store = ReceivedFileStore(context)
+        val d = store.create("single-zero-${UUID.randomUUID()}.bin", null)
+        try {
+            d.output.use { it.write(byteArrayOf(17)) }
+            assertTrue("Zero rows must not be acknowledged", runCatching { store.complete(d) { 0 } }.isFailure)
+            assertEquals(1, isPending(d.uri))
+            store.abort(d)
+            assertTrue(isPending(d.uri) == null)
+        } finally { context.contentResolver.delete(d.uri, null, null) }
+    }
+
+    @Test
+    fun singleUploadAmbiguousCommittedPublicationMustNotDeleteDocument() {
+        val store = ReceivedFileStore(context)
+        val bytes = byteArrayOf(9, 2, 6, 5)
+        val d = store.create("single-ambiguous-${UUID.randomUUID()}.bin", null)
+        try {
+            d.output.use { it.write(bytes) }
+            val result = runCatching {
+                store.complete(d) { uri ->
+                    check(context.contentResolver.update(uri, ContentValues().apply {
+                        put(MediaStore.Downloads.IS_PENDING, 0)
+                    }, null, null) == 1)
+                    throw java.io.IOException("Synthetic lost provider acknowledgement")
+                }
+            }
+            assertTrue(result.isFailure)
+            assertEquals(0, isPending(d.uri))
+            store.abort(d)
+            assertEquals(0, isPending(d.uri))
+            assertArrayEquals(bytes, context.contentResolver.openInputStream(d.uri)!!.use { it.readBytes() })
+        } finally { context.contentResolver.delete(d.uri, null, null) }
+    }
+
+    @Test
+    fun singleUploadAmbiguousPendingPublicationAllowsLateCommit() {
+        val store = ReceivedFileStore(context)
+        val bytes = byteArrayOf(21, 8, 90)
+        val d = store.create("single-late-" + UUID.randomUUID() + ".bin", null)
+        try {
+            d.output.use { it.write(bytes) }
+            assertTrue(runCatching {
+                store.complete(d) {
+                    store.abort(d)
+                    check(isPending(d.uri) == 1)
+                    throw java.io.IOException("Synthetic provider exception before late commit")
+                }
+            }.isFailure)
+            assertEquals(1, isPending(d.uri))
+            store.abort(d)
+            assertEquals(1, isPending(d.uri))
+            assertTrue(runCatching { store.complete(d) { 1 } }.isFailure)
+            assertEquals(1, context.contentResolver.update(d.uri, ContentValues().apply {
+                put(MediaStore.Downloads.IS_PENDING, 0)
+            }, null, null))
+            store.abort(d)
+            assertEquals(0, isPending(d.uri))
+            assertArrayEquals(bytes, context.contentResolver.openInputStream(d.uri)!!.use { it.readBytes() })
+        } finally { context.contentResolver.delete(d.uri, null, null) }
+    }
+
+    @Test
+    fun singleUploadUnexpectedMultipleRowsIsAmbiguousAndRetainsPending() {
+        val store = ReceivedFileStore(context)
+        val d = store.create("single-multiple-" + UUID.randomUUID() + ".bin", null)
+        try {
+            d.output.use { it.write(byteArrayOf(2, 3)) }
+            assertTrue(runCatching { store.complete(d) { 2 } }.isFailure)
+            store.abort(d)
+            assertEquals(1, isPending(d.uri))
+        } finally { context.contentResolver.delete(d.uri, null, null) }
+    }
+
+    @Test
+    fun singleUploadAbortBeforePublicationRemovesOnlyOwnPendingRow() {
+        val store = ReceivedFileStore(context)
+        val d = store.create("single-abort-${UUID.randomUUID()}.bin", null)
+        try {
+            d.output.write(byteArrayOf(99))
+            assertEquals(1, isPending(d.uri))
+            store.abort(d)
+            assertTrue(isPending(d.uri) == null)
+            assertTrue(runCatching { store.complete(d) { 1 } }.isFailure)
+        } finally { context.contentResolver.delete(d.uri, null, null) }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun isPending(uri: Uri): Int? =
+        requireNotNull(context.contentResolver.query(MediaStore.setIncludePending(uri),
+            arrayOf(MediaStore.MediaColumns.IS_PENDING), null, null, null
+        )).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else null }
+
+    @Test
     fun phoneToBrowserDownloadIsByteExactAndSupportsRange() {
         TransferRuntime.initialize(context)
         val data = ByteArray(4096) { i -> ((i * 97 + 13) and 255).toByte() }
