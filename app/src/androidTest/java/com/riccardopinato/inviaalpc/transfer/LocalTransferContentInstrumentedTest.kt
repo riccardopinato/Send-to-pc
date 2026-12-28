@@ -144,6 +144,194 @@ class LocalTransferContentInstrumentedTest {
         } finally { context.contentResolver.delete(d.uri, null, null) }
     }
 
+    @Test
+    fun resumableAmbiguousCommittedPublicationSurvivesCancelAndReload() {
+        val id = "resume-commit-" + UUID.randomUUID()
+        val bytes = byteArrayOf(21, 8, 90, 12, 49)
+        val hash = sha256(bytes)
+        var publishedUri: Uri? = null
+        val store = ResumableUploadStore(context) { uri ->
+            publishedUri = uri
+            check(publishPending(uri) == 1)
+            throw java.io.IOException("Synthetic lost resumable provider acknowledgement")
+        }
+        try {
+            val prefix = bytes.copyOfRange(0, 2)
+            val tail = bytes.copyOfRange(2, bytes.size)
+            assertEquals(2L, writeResume(store, id, bytes.size, 0, prefix, hash).receivedBytes)
+            assertTrue(runCatching { writeResume(store, id, bytes.size, 2, tail, hash) }.isFailure)
+            val uri = requireNotNull(publishedUri)
+            assertEquals(0, isPending(uri))
+            assertTrue("Late cancel must preserve committed file", !store.cancel(id))
+
+            // New store reads the durable pre-publication receipt.
+            val recreated = ResumableUploadStore(context)
+            val status = requireNotNull(recreated.status(id))
+            assertTrue(status.completed)
+            assertEquals(bytes.size.toLong(), status.receivedBytes)
+            assertEquals(uri.toString(), status.contentUri)
+            assertEquals(hash, status.sha256)
+            assertTrue(!recreated.cancel(id))
+            val retry = writeResume(recreated, id, bytes.size, 2, tail, hash)
+            assertEquals(uri.toString(), retry.contentUri)
+            assertArrayEquals(bytes, context.contentResolver.openInputStream(uri)!!.use { it.readBytes() })
+        } finally {
+            publishedUri?.let { context.contentResolver.delete(it, null, null) }
+            runCatching { ResumableUploadStore(context).status(id) }
+        }
+    }
+
+    @Test
+    fun resumableAmbiguousPendingPublicationAllowsIdenticalRetryWithoutRewrite() {
+        val id = "resume-pending-" + UUID.randomUUID()
+        val bytes = byteArrayOf(7, 42, 91, 13)
+        val hash = sha256(bytes)
+        var pendingUri: Uri? = null
+        val store = ResumableUploadStore(context) { uri ->
+            pendingUri = uri
+            check(isPending(uri) == 1)
+            throw java.io.IOException("Synthetic ambiguous pending publication")
+        }
+        try {
+            val prefix = bytes.copyOfRange(0, 2)
+            val tail = bytes.copyOfRange(2, bytes.size)
+            writeResume(store, id, bytes.size, 0, prefix, hash)
+            assertTrue(runCatching { writeResume(store, id, bytes.size, 2, tail, hash) }.isFailure)
+            val uri = requireNotNull(pendingUri)
+            assertTrue(!store.cancel(id))
+            assertEquals(1, isPending(uri))
+
+            val recreated = ResumableUploadStore(context)
+            val status = requireNotNull(recreated.status(id))
+            assertTrue(!status.completed)
+            assertEquals(2L, status.receivedBytes)
+            assertTrue("Uncertain publication stays fenced after reload", !recreated.cancel(id))
+            assertTrue(runCatching {
+                writeResume(recreated, id, bytes.size, 2, byteArrayOf(1, 2), hash)
+            }.exceptionOrNull()?.message == "HASH_MISMATCH")
+            assertEquals(1, isPending(uri))
+            val retry = writeResume(recreated, id, bytes.size, 2, tail, hash)
+            assertTrue(retry.completed)
+            assertEquals(uri.toString(), retry.contentUri)
+            assertEquals(hash, retry.sha256)
+            assertEquals(0, isPending(uri))
+            assertArrayEquals(bytes, context.contentResolver.openInputStream(uri)!!.use { it.readBytes() })
+        } finally {
+            pendingUri?.let { context.contentResolver.delete(it, null, null) }
+            runCatching { ResumableUploadStore(context).status(id) }
+        }
+    }
+
+    @Test
+    fun resumableConfirmedZeroPublicationStillAllowsOrdinaryCancel() {
+        val id = "resume-zero-" + UUID.randomUUID()
+        val bytes = byteArrayOf(11, 12)
+        var pendingUri: Uri? = null
+        val store = ResumableUploadStore(context) { uri ->
+            pendingUri = uri
+            0
+        }
+        try {
+            assertTrue(runCatching { writeResume(store, id, bytes.size, 0, bytes, sha256(bytes)) }.isFailure)
+            val uri = requireNotNull(pendingUri)
+            assertEquals(1, isPending(uri))
+            assertTrue(store.cancel(id))
+            assertTrue(isPending(uri) == null)
+            assertTrue(store.status(id) == null)
+        } finally {
+            pendingUri?.let { context.contentResolver.delete(it, null, null) }
+        }
+    }
+
+    @Test
+    fun resumableLargePendingAlteredTailCannotBePublished() {
+        assertLargeAmbiguousTailRejected(published = false)
+    }
+
+    @Test
+    fun resumableLargePublishedAlteredTailCannotBeAcknowledged() {
+        assertLargeAmbiguousTailRejected(published = true)
+    }
+
+    private fun assertLargeAmbiguousTailRejected(published: Boolean) {
+        val id = "resume-large-" + UUID.randomUUID()
+        val offset = 256L * 1024 * 1024
+        val tail = byteArrayOf(21, 8, 90)
+        val total = offset + tail.size
+        val resolver = context.contentResolver
+        var fixtureUri: Uri? = null
+        fun write(store: ResumableUploadStore, off: Long, bytes: ByteArray) =
+            store.writeChunk(id, "$id.bin", "application/octet-stream", total, off,
+                bytes.inputStream(), bytes.size.toLong(), null)
+        try {
+            // Obtain the real pending MediaStore row through the production
+            // store, then sparse-seed its already received prefix so this
+            // regression needs neither a 256 MiB allocation nor a full read.
+            write(ResumableUploadStore(context), 0L, byteArrayOf(1))
+            val prefs = context.getSharedPreferences("resumable_uploads", Context.MODE_PRIVATE)
+            val records = JSONArray(prefs.getString("uploads", "[]"))
+            val entry = (0 until records.length())
+                .map { records.getJSONObject(it) }
+                .single { it.getString("id") == id }
+            val uri = Uri.parse(entry.getString("uri"))
+            fixtureUri = uri
+            fun writeAt(position: Long, byte: Byte) {
+                val fd = requireNotNull(resolver.openFileDescriptor(uri, "rw"))
+                fd.use {
+                    java.io.FileOutputStream(it.fileDescriptor).use { output ->
+                        output.channel.position(position)
+                        output.write(byte.toInt())
+                    }
+                }
+            }
+            writeAt(offset - 1L, 0)
+            entry.put("received", offset)
+            assertTrue(prefs.edit().putString("uploads", records.toString()).commit())
+            val first = ResumableUploadStore(context) {
+                if (published) check(publishPending(it) == 1)
+                throw java.io.IOException("Synthetic ambiguous large-file publication")
+            }
+            assertTrue(runCatching { write(first, offset, tail) }.isFailure)
+            assertEquals(total, resolver.openFileDescriptor(uri, "r")!!.use { it.statSize })
+            writeAt(offset + 1L, 99)
+            val recreated = ResumableUploadStore(context)
+            assertTrue(!recreated.cancel(id))
+            if (published) {
+                assertTrue(runCatching { recreated.status(id) }.isFailure)
+            } else {
+                assertTrue(runCatching { write(recreated, offset, tail) }.isFailure)
+            }
+            assertEquals(if (published) 0 else 1, isPending(uri))
+            assertEquals(total, resolver.openFileDescriptor(uri, "r")!!.use { it.statSize })
+            resolver.openFileDescriptor(uri, "r")!!.use { fd ->
+                java.io.FileInputStream(fd.fileDescriptor).use { input ->
+                    input.channel.position(offset + 1L)
+                    assertEquals(99, input.read())
+                }
+            }
+        } finally {
+            fixtureUri?.let { resolver.delete(it, null, null) }
+            runCatching { ResumableUploadStore(context).status(id) }
+        }
+    }
+
+    private fun publishPending(uri: Uri): Int =
+        context.contentResolver.update(uri, ContentValues().apply {
+            put(MediaStore.Downloads.IS_PENDING, 0)
+        }, null, null)
+
+    private fun writeResume(
+        store: ResumableUploadStore,
+        id: String,
+        total: Int,
+        offset: Int,
+        chunk: ByteArray,
+        hash: String
+    ): ResumableUploadStatus = store.writeChunk(
+        id, "$id.bin", "application/octet-stream", total.toLong(), offset.toLong(),
+        chunk.inputStream(), chunk.size.toLong(), hash
+    )
+
     @Suppress("DEPRECATION")
     private fun isPending(uri: Uri): Int? =
         requireNotNull(context.contentResolver.query(MediaStore.setIncludePending(uri),
