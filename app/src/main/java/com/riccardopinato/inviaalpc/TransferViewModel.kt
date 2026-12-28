@@ -9,6 +9,7 @@ import android.net.Uri
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.riccardopinato.inviaalpc.transfer.FileSelectionPolicy
 import com.riccardopinato.inviaalpc.transfer.LocalTransferServer
 import com.riccardopinato.inviaalpc.transfer.NetworkUtils
 import com.riccardopinato.inviaalpc.transfer.SharedItem
@@ -225,43 +226,33 @@ class TransferViewModel(
         if (uris.isEmpty()) return
 
         val current = _uiState.value
-        val remaining =
-            (TransferLimits.MAX_SELECTED_FILES - current.selectedItems.size)
-                .coerceAtLeast(0)
-
-        if (remaining == 0) {
-            _uiState.value =
-                current.copy(
-                    error =
-                        t("err_file_limit", TransferLimits.MAX_SELECTED_FILES)
-                )
-            return
-        }
-
-        val resolved =
-            SharedItemResolver.resolveAll(
-                app,
-                uris.take(remaining)
+        val result =
+            FileSelectionPolicy.select(
+                existingKeys = current.selectedItems.map { it.uri.toString() },
+                requested = uris,
+                maxSelected = TransferLimits.MAX_SELECTED_FILES,
+                key = { it.toString() },
+                resolve = { uri ->
+                    runCatching { SharedItemResolver.resolve(app, uri) }.getOrNull()
+                }
             )
+
+        val warnings = buildList {
+            if (result.failedCount > 0) {
+                add(
+                    if (result.added.isEmpty()) t("err_file_access")
+                    else t("err_file_partial", result.failedCount)
+                )
+            }
+            if (result.limitCount > 0) {
+                add(t("err_file_omitted_limit", result.limitCount, TransferLimits.MAX_SELECTED_FILES))
+            }
+        }
 
         _uiState.value =
             current.copy(
-                selectedItems =
-                    (current.selectedItems + resolved)
-                        .distinctBy { it.uri.toString() }
-                        .take(TransferLimits.MAX_SELECTED_FILES),
-
-                error =
-                    when {
-                        resolved.isEmpty() ->
-                            t("err_file_access")
-
-                        uris.size > remaining ->
-                            t("err_first_files", TransferLimits.MAX_SELECTED_FILES)
-
-                        else ->
-                            null
-                    }
+                selectedItems = current.selectedItems + result.added,
+                error = warnings.joinToString("\n").takeIf { it.isNotBlank() }
             )
     }
 
@@ -670,13 +661,13 @@ class TransferViewModel(
             return
         }
 
-        addUris(listOf(uri))
-
         _uiState.value =
             _uiState.value.copy(
                 section = HomeSection.SEND,
                 error = null
             )
+
+        addUris(listOf(uri))
     }
 
     private fun startCountdown() {
