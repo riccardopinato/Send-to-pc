@@ -1,5 +1,6 @@
 package com.riccardopinato.inviaalpc
 
+import com.riccardopinato.inviaalpc.ui.optionalContentsAreVisible
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -184,6 +185,28 @@ class AppLocalizationTest {
             "Create a new session on the phone.",
             AppText.get(AppLanguage.EN, "browser_session_expired_body")
         )
+    }
+
+    @Test
+    fun optionalEditorNeverHidesRetainedDrafts() {
+        assertFalse(optionalContentsAreVisible(false, "", ""))
+        assertTrue(optionalContentsAreVisible(true, "", ""))
+        assertTrue(optionalContentsAreVisible(false, "draft", ""))
+        assertTrue(optionalContentsAreVisible(false, "", "https://example.test/"))
+        assertTrue(optionalContentsAreVisible(false, " ", ""))
+        assertTrue(optionalContentsAreVisible(false, "", " "))
+    }
+
+    @Test
+    fun optionalEditorLabelsExistInEveryLocale() {
+        AppLanguage.entries.forEach { language ->
+            listOf("other_content", "hide_other_content").forEach { key ->
+                val label = AppText.get(language, key)
+                assertTrue("$key missing for ${language.code}", label.isNotBlank() && label != key)
+            }
+        }
+        assertEquals("Altri contenuti (testo o link)", AppText.get(AppLanguage.IT, "other_content"))
+        assertEquals("Nascondi altri contenuti", AppText.get(AppLanguage.IT, "hide_other_content"))
     }
 
     @Test
