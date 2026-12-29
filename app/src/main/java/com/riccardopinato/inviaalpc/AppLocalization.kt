@@ -115,7 +115,7 @@ object AppText {
         "phone_pc" to "PHONE ↔ PC",
         "connect_devices" to "Connect your devices",
         "connect_subtitle" to "Create a local session. From the PC browser you can send and receive files in the same connection.",
-        "phone_content_optional" to "Content from phone (optional)",
+        "phone_content_optional" to "Content from phone (optional)", "other_content" to "Other content (text or link)", "hide_other_content" to "Hide other content",
         "file" to "File",
         "photo" to "Photo",
         "text" to "Text",
@@ -357,7 +357,7 @@ object AppText {
         "network_ready" to "Rete locale • %s", "network_unavailable" to "Rete locale non disponibile",
         "phone_pc" to "TELEFONO ↔ PC", "connect_devices" to "Connetti i tuoi dispositivi",
         "connect_subtitle" to "Crea una sessione locale: dal browser del PC puoi inviare e ricevere file nella stessa connessione.",
-        "phone_content_optional" to "Contenuti dal telefono (opzionali)", "file" to "File", "photo" to "Foto",
+        "phone_content_optional" to "Contenuti dal telefono (opzionali)", "other_content" to "Altri contenuti (testo o link)", "hide_other_content" to "Nascondi altri contenuti", "file" to "File", "photo" to "Foto",
         "text" to "Testo", "text_hint" to "Scrivi o incolla del testo...", "link" to "Link",
         "preparing" to "Preparazione...", "connect_pc" to "Connetti al PC", "selected_files" to "File selezionati",
         "remove" to "Rimuovi %s", "close" to "Chiudi", "session_local" to "SESSIONE LOCALE",
@@ -507,7 +507,7 @@ object AppText {
     private val es = mapOf(
         "app_name" to "Send to PC", "help" to "Ayuda", "connect" to "Conectar", "recents" to "Recientes",
         "trusted_pcs" to "PC de confianza", "network_unavailable" to "Red local no disponible",
-        "connect_devices" to "Conecta tus dispositivos", "phone_content_optional" to "Contenido del teléfono (opcional)",
+        "connect_devices" to "Conecta tus dispositivos", "phone_content_optional" to "Contenido del teléfono (opcional)", "other_content" to "Otros contenidos (texto o enlace)", "hide_other_content" to "Ocultar otros contenidos",
         "photo" to "Foto", "text" to "Texto", "text_hint" to "Escribe o pega texto...", "link" to "Enlace",
         "preparing" to "Preparando...", "connect_pc" to "Conectar al PC", "close" to "Cerrar",
         "copy_address" to "Copiar dirección", "end_session" to "Finalizar sesión", "cancel" to "Cancelar",
@@ -713,7 +713,7 @@ object AppText {
     private val fr = mapOf(
         "app_name" to "Send to PC", "help" to "Aide", "connect" to "Connecter", "recents" to "Récents",
         "trusted_pcs" to "PC de confiance", "network_unavailable" to "Réseau local indisponible",
-        "connect_devices" to "Connectez vos appareils", "phone_content_optional" to "Contenu du téléphone (facultatif)",
+        "connect_devices" to "Connectez vos appareils", "phone_content_optional" to "Contenu du téléphone (facultatif)", "other_content" to "Autres contenus (texte ou lien)", "hide_other_content" to "Masquer les autres contenus",
         "photo" to "Photo", "text" to "Texte", "text_hint" to "Écrivez ou collez du texte...", "link" to "Lien",
         "preparing" to "Préparation...", "connect_pc" to "Connecter au PC", "close" to "Fermer",
         "copy_address" to "Copier l’adresse", "end_session" to "Terminer la session", "cancel" to "Annuler",
@@ -921,7 +921,7 @@ object AppText {
     private val de = mapOf(
         "app_name" to "Send to PC", "help" to "Hilfe", "connect" to "Verbinden", "recents" to "Letzte",
         "trusted_pcs" to "Vertrauenswürdige PCs", "network_unavailable" to "Lokales Netzwerk nicht verfügbar",
-        "connect_devices" to "Geräte verbinden", "phone_content_optional" to "Inhalte vom Smartphone (optional)",
+        "connect_devices" to "Geräte verbinden", "phone_content_optional" to "Inhalte vom Smartphone (optional)", "other_content" to "Weitere Inhalte (Text oder Link)", "hide_other_content" to "Weitere Inhalte ausblenden",
         "photo" to "Foto", "text" to "Text", "text_hint" to "Text schreiben oder einfügen...", "link" to "Link",
         "preparing" to "Vorbereitung...", "connect_pc" to "Mit PC verbinden", "close" to "Schließen",
         "copy_address" to "Adresse kopieren", "end_session" to "Sitzung beenden", "cancel" to "Abbrechen",
@@ -1129,7 +1129,7 @@ object AppText {
     private val pt = mapOf(
         "app_name" to "Send to PC", "help" to "Ajuda", "connect" to "Conectar", "recents" to "Recentes",
         "trusted_pcs" to "PCs confiáveis", "network_unavailable" to "Rede local indisponível",
-        "connect_devices" to "Conecte os dispositivos", "phone_content_optional" to "Conteúdo do telefone (opcional)",
+        "connect_devices" to "Conecte os dispositivos", "phone_content_optional" to "Conteúdo do telefone (opcional)", "other_content" to "Outros conteúdos (texto ou link)", "hide_other_content" to "Ocultar outros conteúdos",
         "photo" to "Foto", "text" to "Texto", "text_hint" to "Escreva ou cole texto...", "link" to "Link",
         "preparing" to "Preparando...", "connect_pc" to "Conectar ao PC", "close" to "Fechar",
         "copy_address" to "Copiar endereço", "end_session" to "Encerrar sessão", "cancel" to "Cancelar",
