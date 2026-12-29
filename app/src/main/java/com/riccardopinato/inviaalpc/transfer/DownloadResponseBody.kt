@@ -14,10 +14,8 @@ import kotlin.math.min
 internal object DownloadContentType {
     private const val FALLBACK = "application/octet-stream"
     private val mediaType = Regex(
-        "[A-Za-z0-9][A-Za-z0-9!#\/**
- * Counts only bytes actually written^_.+-]{0,126}/" +
-            "[A-Za-z0-9][A-Za-z0-9!#\/**
- * Counts only bytes actually written^_.+-]{0,126}"
+        "[A-Za-z0-9][A-Za-z0-9!#\$&^_.+-]{0,126}/" +
+            "[A-Za-z0-9][A-Za-z0-9!#\$&^_.+-]{0,126}"
     )
 
     fun fromProvider(raw: String?): String {

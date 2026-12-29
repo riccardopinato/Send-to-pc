@@ -26,6 +26,10 @@ class DownloadResponseBodyTest {
     fun outboundContentTypeAcceptsAsciiMediaEssenceAndDropsParameters() {
         assertEquals("image/png", DownloadContentType.fromProvider("image/png"))
         assertEquals(
+            "application/vnd.example\$&",
+            DownloadContentType.fromProvider("application/vnd.example\$&")
+        )
+        assertEquals(
             "application/vnd.example+json",
             DownloadContentType.fromProvider("application/vnd.example+json")
         )
