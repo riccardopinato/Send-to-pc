@@ -833,9 +833,9 @@ class LocalTransferServer(
         }
 
         val resolver = context.contentResolver
-        val mime = item.mimeType
-            ?: resolver.getType(item.uri)
-            ?: "application/octet-stream"
+        val mime = DownloadContentType.fromProvider(
+            item.mimeType ?: resolver.getType(item.uri)
+        )
 
         val safeName = FileNameUtils.sanitize(item.displayName)
         val encodedName = URLEncoder.encode(
@@ -2067,6 +2067,9 @@ completed:${jsQuoted("browser_completed")},
 reconnecting:${jsQuoted("browser_reconnecting")},
 preparing:${jsQuoted("browser_preparing")},
 notTransferred:${jsQuoted("browser_not_transferred")},
+notTransferredRestart:${jsQuoted("browser_not_transferred_restart")},
+selectionOnly:${jsQuoted("browser_selection_only_resume")},
+identityUnavailable:${jsQuoted("browser_upload_identity_unavailable")},
 alreadyCompleted:${jsQuoted("browser_already_completed")},
 resumedFrom:${jsQuoted("browser_resumed_from")},
 integrity:${jsQuoted("browser_integrity_verified")},
@@ -2080,6 +2083,7 @@ remembered:${jsQuoted("browser_remembered")},
 trustSaved:${jsQuoted("browser_trust_saved")},
 trustFailed:${jsQuoted("browser_trust_failed")},
 limit:${jsQuoted("browser_limit")},
+omittedLimit:${jsQuoted("browser_omitted_limit")},
 batchActive:${jsQuoted("browser_upload_batch_active")},
 summary:${jsQuoted("browser_summary")},
 summaryOk:${jsQuoted("browser_summary_ok")},
@@ -2099,7 +2103,7 @@ function fmt(t,...v){let i=0;return t.replace(/%[ds]/g,()=>String(v[i++]));}
 <title>""" + htmlEscape(localized("app_name")) + """</title>
 <style>
 :root{--primary:#4f63f2;--primary-soft:#e9ecff;--secondary:#008c95;--secondary-soft:#d8f5f4;--text:#17181d;--muted:#6c7180;--surface:#fff;--surface-2:#f5f6fa;--bg:#f7f8fc;--line:#e2e5ed;--danger:#b3261e}
-*{box-sizing:border-box}body{margin:0;font-family:Inter,ui-sans-serif,system-ui,-apple-system,sans-serif;background:linear-gradient(180deg,#f0f2ff 0,#f7f8fc 240px);color:var(--text)}.page{width:min(960px,calc(100% - 28px));margin:34px auto 64px}.header{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:24px}.brand{display:flex;align-items:center;gap:12px;font-size:29px;font-weight:850;letter-spacing:-.035em}.brandMark{width:42px;height:42px;border-radius:14px;background:var(--primary);position:relative;box-shadow:0 10px 24px rgba(79,99,242,.22)}.brandMark:before{content:"";position:absolute;left:8px;top:10px;width:19px;height:13px;border:2px solid white;border-radius:2px}.brandMark:after{content:"";position:absolute;right:7px;bottom:8px;width:7px;height:15px;border:2px solid white;border-radius:2px}.local{padding:9px 14px;border-radius:999px;background:var(--secondary-soft);color:#176f72;font-size:13px;font-weight:780}.card{background:var(--surface);border:1px solid rgba(79,99,242,.06);border-radius:28px;padding:26px;margin-bottom:18px;box-shadow:0 14px 44px rgba(26,34,77,.07)}h2{margin:0 0 8px;font-size:22px;letter-spacing:-.02em}.muted{color:var(--muted);line-height:1.5}.file{display:flex;align-items:center;gap:14px;border-bottom:1px solid var(--line);padding:14px 0}.file:last-child{border-bottom:0}.fileInfo{min-width:0;flex:1}.fileName{font-weight:740;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.fileSize{font-size:13px;color:var(--muted);margin-top:3px}.download,.secondary{border:0;text-decoration:none;cursor:pointer;font-weight:760;border-radius:15px;padding:11px 16px}.download{background:var(--primary);color:white;box-shadow:0 8px 20px rgba(79,99,242,.18)}.secondary{background:var(--primary-soft);color:#25327e;margin-top:14px}.drop{border:2px dashed #b7bdd0;border-radius:24px;padding:44px 20px;text-align:center;cursor:pointer;transition:.15s;background:linear-gradient(180deg,#fbfbfe,#f7f8fc)}.drop:hover,.drop.active{border-color:var(--primary);background:var(--primary-soft)}.dropTitle{font-size:20px;font-weight:820}.dropSub{margin-top:6px;color:var(--muted)}input[type=file]{display:none}.progress{display:none;height:10px;border-radius:999px;overflow:hidden;margin-top:18px;background:#e7e9ef}.bar{height:100%;width:0;background:linear-gradient(90deg,var(--primary),#7282ff)}.status{margin-top:10px;color:var(--muted);font-size:14px}.queue{margin-top:16px;display:grid;gap:8px}.queueItem{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center;padding:12px 13px;border-radius:15px;background:var(--surface-2);border:1px solid var(--line)}.queueName{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.queueMeta{font-size:12px;color:var(--muted)}.queueOk{color:#19733f}.queueErr{color:var(--danger)}.queueActions{display:flex;gap:6px;align-items:center}.queueActions button{border:0;border-radius:10px;padding:7px 9px;font-size:12px;font-weight:750;cursor:pointer;background:#e9ecf4;color:#25282e}.queueActions button.cancel{background:#fff0ef;color:var(--danger)}.queueHash{font-family:ui-monospace,monospace;font-size:11px;color:var(--muted);overflow-wrap:anywhere}.contentCard{margin-top:18px;background:var(--surface-2);border:1px solid var(--line);border-radius:20px;padding:18px}.label{font-size:11px;font-weight:850;letter-spacing:.1em;color:var(--muted)}.sharedText{margin-top:10px;white-space:pre-wrap;line-height:1.5}.sharedLink{display:block;margin-top:10px;overflow-wrap:anywhere;color:var(--primary);font-weight:700}.sendGrid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:18px}.sendBox{background:var(--surface-2);border:1px solid var(--line);border-radius:20px;padding:16px}.sendBox textarea,.sendBox input{width:100%;margin-top:10px;border:1px solid var(--line);border-radius:13px;padding:11px 12px;font:inherit;color:var(--text);background:var(--surface);outline:none}.sendBox textarea{min-height:104px;resize:vertical}.sendBox textarea:focus,.sendBox input:focus{border-color:var(--primary)}.contentStatus{margin-top:12px;color:var(--muted);font-size:13px}.empty{color:var(--muted);padding:12px 0}.footer{text-align:center;color:#8b9099;font-size:13px;margin-top:28px}
+*{box-sizing:border-box}body{margin:0;font-family:Inter,ui-sans-serif,system-ui,-apple-system,sans-serif;background:linear-gradient(180deg,#f0f2ff 0,#f7f8fc 240px);color:var(--text)}.page{width:min(960px,calc(100% - 28px));margin:34px auto 64px}.header{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:24px}.brand{display:flex;align-items:center;gap:12px;font-size:29px;font-weight:850;letter-spacing:-.035em}.brandMark{width:42px;height:42px;border-radius:14px;background:var(--primary);position:relative;box-shadow:0 10px 24px rgba(79,99,242,.22)}.brandMark:before{content:"";position:absolute;left:8px;top:10px;width:19px;height:13px;border:2px solid white;border-radius:2px}.brandMark:after{content:"";position:absolute;right:7px;bottom:8px;width:7px;height:15px;border:2px solid white;border-radius:2px}.local{padding:9px 14px;border-radius:999px;background:var(--secondary-soft);color:#176f72;font-size:13px;font-weight:780}.card{background:var(--surface);border:1px solid rgba(79,99,242,.06);border-radius:28px;padding:26px;margin-bottom:18px;box-shadow:0 14px 44px rgba(26,34,77,.07)}h2{margin:0 0 8px;font-size:22px;letter-spacing:-.02em}.muted{color:var(--muted);line-height:1.5}.file{display:flex;align-items:center;gap:14px;border-bottom:1px solid var(--line);padding:14px 0}.file:last-child{border-bottom:0}.fileInfo{min-width:0;flex:1}.fileName{font-weight:740;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.fileSize{font-size:13px;color:var(--muted);margin-top:3px}.download,.secondary{border:0;text-decoration:none;cursor:pointer;font-weight:760;border-radius:15px;padding:11px 16px}.download{background:var(--primary);color:white;box-shadow:0 8px 20px rgba(79,99,242,.18)}.secondary{background:var(--primary-soft);color:#25327e;margin-top:14px}.drop{border:2px dashed #b7bdd0;border-radius:24px;padding:44px 20px;text-align:center;cursor:pointer;transition:.15s;background:linear-gradient(180deg,#fbfbfe,#f7f8fc)}.drop:hover,.drop.active{border-color:var(--primary);background:var(--primary-soft)}.dropTitle{font-size:20px;font-weight:820}.dropSub{margin-top:6px;color:var(--muted)}input[type=file]{display:none}.progress{display:none;height:10px;border-radius:999px;overflow:hidden;margin-top:18px;background:#e7e9ef}.bar{height:100%;width:0;background:linear-gradient(90deg,var(--primary),#7282ff)}.status{margin-top:10px;color:var(--muted);font-size:14px}#batchWarning:empty{margin-top:0}.queue{margin-top:16px;display:grid;gap:8px}.queueItem{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center;padding:12px 13px;border-radius:15px;background:var(--surface-2);border:1px solid var(--line)}.queueName{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.queueMeta{font-size:12px;color:var(--muted)}.queueOk{color:#19733f}.queueErr{color:var(--danger)}.queueActions{display:flex;gap:6px;align-items:center}.queueActions button{border:0;border-radius:10px;padding:7px 9px;font-size:12px;font-weight:750;cursor:pointer;background:#e9ecf4;color:#25282e}.queueActions button.cancel{background:#fff0ef;color:var(--danger)}.queueHash{font-family:ui-monospace,monospace;font-size:11px;color:var(--muted);overflow-wrap:anywhere}.contentCard{margin-top:18px;background:var(--surface-2);border:1px solid var(--line);border-radius:20px;padding:18px}.label{font-size:11px;font-weight:850;letter-spacing:.1em;color:var(--muted)}.sharedText{margin-top:10px;white-space:pre-wrap;line-height:1.5}.sharedLink{display:block;margin-top:10px;overflow-wrap:anywhere;color:var(--primary);font-weight:700}.sendGrid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:18px}.sendBox{background:var(--surface-2);border:1px solid var(--line);border-radius:20px;padding:16px}.sendBox textarea,.sendBox input{width:100%;margin-top:10px;border:1px solid var(--line);border-radius:13px;padding:11px 12px;font:inherit;color:var(--text);background:var(--surface);outline:none}.sendBox textarea{min-height:104px;resize:vertical}.sendBox textarea:focus,.sendBox input:focus{border-color:var(--primary)}.contentStatus{margin-top:12px;color:var(--muted);font-size:13px}.empty{color:var(--muted);padding:12px 0}.footer{text-align:center;color:#8b9099;font-size:13px;margin-top:28px}
 .reconnectAddress{display:block;width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface-2);color:var(--text);font:inherit}
 @media(max-width:600px){.header{align-items:flex-start;flex-direction:column}.file{align-items:flex-start}.download{padding:9px 11px}.queueItem{grid-template-columns:1fr}.queueActions{justify-content:flex-start}.sendGrid{grid-template-columns:1fr}}
 @media(prefers-color-scheme:dark){:root{--text:#e7e7ef;--muted:#b8bac5;--surface:#181920;--surface-2:#22242c;--bg:#111217;--line:#353844;--primary-soft:#29305f;--secondary-soft:#173c3f}.card{border-color:#262936}.secondary{color:#dfe2ff}.drop{background:#20222a}.queueActions button{background:#2c2f39;color:#e7e7ef}body{background:linear-gradient(180deg,#20254a 0,#111217 240px)}}
@@ -2134,6 +2138,7 @@ htmlEscape(localized("browser_choose")) +
 <div class="status" id="status">""" +
 htmlEscape(localized("browser_ready")) +
 """</div>
+<div class="status" id="batchWarning" role="status" aria-live="polite" aria-atomic="true"></div>
 <div class="queue" id="queue"></div>
 <div class="sendGrid">
 <div class="sendBox">
@@ -2199,6 +2204,7 @@ const defaultDropHint=dropHint.textContent;
 const progress=document.getElementById('progress');
 const bar=document.getElementById('bar');
 const status=document.getElementById('status');
+const batchWarning=document.getElementById('batchWarning');
 const contentStatus=document.getElementById('contentStatus');
 zone.addEventListener('dragover',e=>{e.preventDefault();zone.classList.add('active')});
 zone.addEventListener('dragleave',()=>zone.classList.remove('active'));
@@ -2209,6 +2215,7 @@ const CHUNK_SIZE=4*1024*1024;
 const HASH_CLIENT_LIMIT=32*1024*1024;
 const MAX_BROWSER_FILES=100;
 let uploadBatchActive=false;
+const selectionUploadIds=new WeakMap();
 
 function humanBytes(v){
   if(v<1024)return v+' B';
@@ -2262,30 +2269,33 @@ function queueRow(file,index,total){
   return {row,meta,hash,pause,cancel,index,total};
 }
 
-async function stableUploadId(file){
-  const source=file.name+'|'+file.size+'|'+file.lastModified;
-
-  if(window.crypto && crypto.subtle){
-    const bytes=new TextEncoder().encode(source);
-    const digest=await crypto.subtle.digest('SHA-256',bytes);
-    return Array.from(new Uint8Array(digest))
+async function stableUploadId(file,expectedHash){
+  // A metadata-only ID can silently reattach a different file to a pending
+  // or completed upload. Use a new identity namespace and include the full
+  // content SHA only when the browser actually computed it.
+  if(expectedHash){
+    const source=JSON.stringify(['sendpc-upload-v2',file.name,file.size,file.lastModified,expectedHash]);
+    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(source));
+    return 'v2_sha256_'+Array.from(new Uint8Array(digest))
       .map(b=>b.toString(16).padStart(2,'0'))
-      .join('')
-      .slice(0,40);
+      .join('');
   }
 
-  let h1=2166136261>>>0;
-  let h2=2654435761>>>0;
-  for(let i=0;i<source.length;i++){
-    const code=source.charCodeAt(i);
-    h1^=code;
-    h1=Math.imul(h1,16777619)>>>0;
-    h2^=(code+i);
-    h2=Math.imul(h2,2246822519)>>>0;
+  // Without a complete SHA, only the same immutable File object may resume.
+  // Reselection or a new tab must start a new upload; metadata isn't proof.
+  const existing=selectionUploadIds.get(file);
+  if(existing)return existing;
+  if(!window.crypto||typeof crypto.getRandomValues!=='function'){
+    throw new Error('upload_identity_unavailable');
   }
-  const a=h1.toString(16).padStart(8,'0');
-  const b=h2.toString(16).padStart(8,'0');
-  return 'local_'+a+b+'_'+file.size.toString(36);
+
+  const bytes=new Uint8Array(24);
+  try{crypto.getRandomValues(bytes)}catch(e){throw new Error('upload_identity_unavailable')}
+  const id='v2_selection_'+Array.from(bytes)
+    .map(b=>b.toString(16).padStart(2,'0'))
+    .join('');
+  selectionUploadIds.set(file,id);
+  return id;
 }
 
 async function clientSha256(file){
@@ -2435,8 +2445,11 @@ function uploadChunk(file,state,row,expectedHash){
 }
 
 async function uploadResumable(file,row){
-  const uploadId=await stableUploadId(file);
+  row.resumeAcrossSelection=false;
   const expectedHash=await clientSha256(file);
+  row.resumeAcrossSelection=Boolean(expectedHash);
+  if(!row.resumeAcrossSelection)row.hash.textContent=I.selectionOnly;
+  const uploadId=await stableUploadId(file,expectedHash);
   const state={
     uploadId,file,offset:0,paused:false,cancelled:false,
     cancelRequest:null,xhr:null,probe:null,sent:false
@@ -2568,6 +2581,12 @@ async function runUploadBatch(files){
   bar.style.width='0%';
   const requestedCount=files.length;
   files=files.slice(0,MAX_BROWSER_FILES);
+  const omittedCount=requestedCount-files.length;
+  // This notice belongs to the accepted selection, not the changing
+  // per-file progress/status. Keep it until the next accepted batch.
+  batchWarning.textContent=omittedCount>0
+    ? fmt(I.omittedLimit,omittedCount,MAX_BROWSER_FILES)
+    : '';
 
   queue.innerHTML='';
   progress.style.display='block';
@@ -2612,7 +2631,9 @@ async function runUploadBatch(files){
         row.meta.textContent=I.cancelled;
       }else{
         failed++;
-        row.meta.textContent=e.message==='hash_mismatch'?I.integrityFailed:I.notTransferred;
+        row.meta.textContent=e.message==='hash_mismatch'?I.integrityFailed:
+          e.message==='upload_identity_unavailable'?I.identityUnavailable:
+          row.resumeAcrossSelection?I.notTransferred:I.notTransferredRestart;
       }
       row.meta.className='queueMeta queueErr';
     }

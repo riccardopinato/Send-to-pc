@@ -780,6 +780,32 @@ class LocalTransferContentInstrumentedTest {
                 window.__batchQa = 'pending';
                 window.__batchQaStage = 'initial-batch';
                 (async function() {
+                  // The stable identity must never use metadata as a substitute
+                  // for content proof. File objects below deliberately share all metadata.
+                  const sharedMeta = {lastModified: 1700000000000};
+                  const sameMetaA = new File(['AAAA'], 'same.bin', sharedMeta);
+                  const sameMetaB = new File(['BBBB'], 'same.bin', sharedMeta);
+                  const sameMetaCopy = new File(['AAAA'], 'same.bin', sharedMeta);
+                  const digestOf = async text => Array.from(new Uint8Array(
+                    await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+                  )).map(b => b.toString(16).padStart(2, '0')).join('');
+                  const shaA = await digestOf('AAAA');
+                  const shaB = await digestOf('BBBB');
+                  const verifiedA = await stableUploadId(sameMetaA, shaA);
+                  const verifiedB = await stableUploadId(sameMetaB, shaB);
+                  if (verifiedA === verifiedB ||
+                      verifiedA !== await stableUploadId(sameMetaCopy, shaA) ||
+                      !/^v2_sha256_[0-9a-f]{64}$/.test(verifiedA)) {
+                    throw Error('verified identity is not bound to content');
+                  }
+                  const ephemeralA = await stableUploadId(sameMetaA, null);
+                  const ephemeralB = await stableUploadId(sameMetaB, null);
+                  if (ephemeralA === ephemeralB ||
+                      ephemeralA !== await stableUploadId(sameMetaA, null) ||
+                      ephemeralA === await stableUploadId(sameMetaCopy, null) ||
+                      !/^v2_selection_[0-9a-f]{48}$/.test(ephemeralA)) {
+                    throw Error('unverified identity reattached another selection');
+                  }
                   const names = [];
                   const actualRunner = runUploadBatch;
                   const file = name => new File(['synthetic'], name);
@@ -821,6 +847,79 @@ class LocalTransferContentInstrumentedTest {
                   // Use the real page upload client and deterministic responses;
                   // the adjacent native HTTPS test covers the actual server rejection.
                   runUploadBatch = actualRunner;
+                  window.__batchQaStage = 'omitted-batch-files';
+                  const actualUpload = uploadResumable;
+                  const actualRegister = registerUploadBatch;
+                  const seen = [];
+                  const registered = [];
+                  let releaseFirst;
+                  let firstInvoked;
+                  const firstGate = new Promise(resolve => { releaseFirst = resolve; });
+                  const firstSeen = new Promise(resolve => { firstInvoked = resolve; });
+                  const many = Array.from({length:MAX_BROWSER_FILES+3},
+                    (_,i)=>file('selected-'+i+'.txt'));
+                  let holdFirst = true;
+                  registerUploadBatch = async (id,files) => { registered.push(files.length); };
+                  uploadResumable = async (f,row) => {
+                    seen.push(f.name);
+                    if (holdFirst) {
+                      holdFirst = false;
+                      firstInvoked();
+                      await firstGate;
+                    }
+                    if (f.name === 'selected-1.txt') throw Error('synthetic failure');
+                    if (f.name === 'selected-2.txt') throw Error('cancelled');
+                    return {alreadyCompleted:false};
+                  };
+                  const warning = fmt(I.omittedLimit,3,MAX_BROWSER_FILES);
+                  if (batchWarning.hidden || batchWarning.textContent ||
+                      batchWarning.getAttribute('role') !== 'status' ||
+                      batchWarning.getAttribute('aria-atomic') !== 'true' ||
+                      getComputedStyle(batchWarning).display === 'none') {
+                    throw Error('omission live region is not present before the batch');
+                  }
+                  try {
+                    const overLimit = uploadFiles(many);
+                    try {
+                      await firstSeen;
+                      if (batchWarning.hidden || batchWarning.textContent !== warning ||
+                          queue.querySelectorAll('.queueItem').length !== MAX_BROWSER_FILES) {
+                        throw Error('omitted files not clearly shown during transfer');
+                      }
+                      await uploadFiles([file('blocked.txt')]);
+                      if (batchWarning.hidden || batchWarning.textContent !== warning ||
+                          registered.join(',') !== String(MAX_BROWSER_FILES)) {
+                        throw Error('blocked concurrent selection changed omission warning');
+                      }
+                    } finally {
+                      releaseFirst();
+                    }
+                    await overLimit;
+                    if (seen.join(',') !== many.slice(0,MAX_BROWSER_FILES).map(f=>f.name).join(',') ||
+                        status.textContent !== fmt(I.summary,MAX_BROWSER_FILES-2,1,1) ||
+                        batchWarning.hidden || batchWarning.textContent !== warning) {
+                      throw Error('mixed results hide omitted files or counts');
+                    }
+                    await uploadFiles([file('retry.txt')]);
+                    if (batchWarning.hidden || batchWarning.textContent ||
+                        status.textContent !== fmt(I.summaryOk,1)) {
+                      throw Error('new accepted selection did not clear omission warning');
+                    }
+                    await uploadFiles(many.slice(3).concat([file('extra-1.txt'),file('extra-2.txt')]));
+                    if (batchWarning.hidden ||
+                        batchWarning.textContent !== fmt(I.omittedLimit,2,MAX_BROWSER_FILES) ||
+                        status.textContent !== fmt(I.summaryOk,MAX_BROWSER_FILES)) {
+                      throw Error('successful limited batch hides omitted files');
+                    }
+                    await uploadFiles(many.slice(3));
+                    if (batchWarning.hidden || batchWarning.textContent ||
+                        status.textContent !== fmt(I.summaryOk,MAX_BROWSER_FILES)) {
+                      throw Error('exact-limit batch reported omissions');
+                    }
+                  } finally {
+                    uploadResumable = actualUpload;
+                    registerUploadBatch = actualRegister;
+                  }
                   const offsets = [];
                   let qaMode = 'hashMismatch';
                   let finalAckLost = false;
