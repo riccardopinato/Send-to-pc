@@ -660,7 +660,7 @@ private fun SendScreen(
                 shape = RoundedCornerShape(18.dp)
             ) {
                 AppIcon(
-                    R.drawable.ic_qr,
+                    R.drawable.ic_devices,
                     null,
                     Modifier.size(22.dp)
                 )
