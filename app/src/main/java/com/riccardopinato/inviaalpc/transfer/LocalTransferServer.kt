@@ -833,9 +833,9 @@ class LocalTransferServer(
         }
 
         val resolver = context.contentResolver
-        val mime = item.mimeType
-            ?: resolver.getType(item.uri)
-            ?: "application/octet-stream"
+        val mime = DownloadContentType.fromProvider(
+            item.mimeType ?: resolver.getType(item.uri)
+        )
 
         val safeName = FileNameUtils.sanitize(item.displayName)
         val encodedName = URLEncoder.encode(

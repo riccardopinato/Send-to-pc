@@ -23,6 +23,30 @@ class DownloadResponseBodyTest {
     ) = DownloadResponseBody.send(source, output, start, length, total, 2, onHeaders, onProgress)
 
     @Test
+    fun outboundContentTypeAcceptsAsciiMediaEssenceAndDropsParameters() {
+        assertEquals("image/png", DownloadContentType.fromProvider("image/png"))
+        assertEquals(
+            "application/vnd.example+json",
+            DownloadContentType.fromProvider("application/vnd.example+json")
+        )
+        assertEquals(
+            "text/plain",
+            DownloadContentType.fromProvider("text/plain; charset=UTF-8")
+        )
+    }
+
+    @Test
+    fun outboundContentTypeRejectsControlAndMalformedProviderValues() {
+        for (raw in listOf(
+            null, "", "image", "image/*", "image/png/extra",
+            "image/png\r", "image/png\n", "text/plain; x=\t",
+            "image/pñg", "a".repeat(256)
+        )) {
+            assertEquals("application/octet-stream", DownloadContentType.fromProvider(raw))
+        }
+    }
+
+    @Test
     fun fullKnownResponseIsByteExactAndCountsActualBytes() {
         val output = ByteArrayOutputStream()
         val progress = mutableListOf<Long>()

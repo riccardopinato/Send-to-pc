@@ -7,6 +7,29 @@ import java.io.OutputStream
 import kotlin.math.min
 
 /**
+ * ContentResolver MIME values cross a provider IPC boundary. Only an ASCII
+ * media-type essence may enter the HTTP Content-Type header. Parameters are
+ * not needed for attachment downloads and are deliberately not forwarded.
+ */
+internal object DownloadContentType {
+    private const val FALLBACK = "application/octet-stream"
+    private val mediaType = Regex(
+        "[A-Za-z0-9][A-Za-z0-9!#\/**
+ * Counts only bytes actually written^_.+-]{0,126}/" +
+            "[A-Za-z0-9][A-Za-z0-9!#\/**
+ * Counts only bytes actually written^_.+-]{0,126}"
+    )
+
+    fun fromProvider(raw: String?): String {
+        if (raw == null || raw.length > 255 || raw.any { it !in ' '..'~' }) {
+            return FALLBACK
+        }
+        val essence = raw.substringBefore(';').trim()
+        return essence.takeIf(mediaType::matches) ?: FALLBACK
+    }
+}
+
+/**
  * Counts only bytes actually written in this response. HTTP range offsets are
  * not evidence of earlier deliveries; separate requests (possibly from other
  * browsers or source revisions) cannot be assembled into a completion receipt.
