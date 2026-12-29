@@ -155,6 +155,38 @@ class AppLocalizationTest {
     }
 
     @Test
+    fun reachableConnectionRecoveryCopyDoesNotPromiseQr() {
+        val keys = listOf(
+            "onboarding_step3_body",
+            "end_ip_changed",
+            "browser_session_expired_body"
+        )
+
+        AppLanguage.entries.forEach { language ->
+            keys.forEach { key ->
+                val instructions = AppText.get(language, key)
+                assertTrue(
+                    "Missing $key for ${language.code}",
+                    instructions.isNotBlank() && instructions != key
+                )
+                assertFalse(
+                    "Unreachable QR instruction in $key for ${language.code}",
+                    instructions.contains("QR", ignoreCase = true)
+                )
+            }
+        }
+
+        assertEquals(
+            "On the PC, type the short address and enter the connection code. You can also copy the full link.",
+            AppText.get(AppLanguage.EN, "onboarding_step3_body")
+        )
+        assertEquals(
+            "Create a new session on the phone.",
+            AppText.get(AppLanguage.EN, "browser_session_expired_body")
+        )
+    }
+
+    @Test
     fun unknownKeyFallsBackToKey() {
         assertEquals(
             "unknown_key",
