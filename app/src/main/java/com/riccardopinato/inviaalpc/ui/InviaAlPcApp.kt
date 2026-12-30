@@ -375,7 +375,7 @@ fun InviaAlPcApp(
                                 link =
                                     uiState.sharedLink,
                                 preparing =
-                                    uiState.preparing,
+                                    uiState.preparing || uiState.selectingFiles,
                                 error =
                                     uiState.error,
                                 onPickFiles = {
