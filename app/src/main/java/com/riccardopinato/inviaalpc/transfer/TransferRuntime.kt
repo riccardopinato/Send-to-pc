@@ -39,6 +39,15 @@ object TransferRuntime {
     }
 
     @Synchronized
+    fun stopEverythingIfSession(sessionId: String, reason: SessionEndReason): Boolean {
+        if (!::sessionManager.isInitialized || sessionManager.session.value?.id != sessionId) {
+            return false
+        }
+        stopEverything(reason)
+        return true
+    }
+
+    @Synchronized
     fun stopEverything(
         reason: SessionEndReason = SessionEndReason.USER_STOP
     ) {
