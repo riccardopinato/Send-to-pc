@@ -56,7 +56,15 @@ class LocalTransferServer(
         get() = tlsIdentity.certificateFingerprintSha256
     private var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val receivedFileStore = ReceivedFileStore(context)
-    private val resumableUploadStore = ResumableUploadStore(context)
+    private val resumableUploadStore: ResumableUploadStore
+        get() = TransferRuntime.resumableUploadStore()
+
+    private inner class ResumeAccess(private val listener: ServerSocket) {
+        private val ticket = ResumableUploadStore.ListenerMaintenance()
+
+        fun <T> access(action: ResumableUploadStore.() -> T): T =
+            resumableUploadStore.withListenerMaintenance(ticket, { isCurrentListener(listener) }, action)
+    }
     private val trustedDeviceStore = TransferRuntime.trustedDeviceStore
     private data class BrowserSession(val transferId: String, val expiresAtMillis: Long)
     private class DownloadResponseFailure(cause: Exception) : IOException(cause)
@@ -102,8 +110,21 @@ class LocalTransferServer(
         running.set(true)
 
         val acceptingScope = scope
+        val resumeAccess = ResumeAccess(socket)
+        // Maintenance cannot gate accepting new connections. Only resumable
+        // operations wait on the ledger monitor and its per-listener ticket.
         acceptingScope.launch {
-            acceptLoop(socket, acceptingScope)
+            try {
+                resumeAccess.access { Unit }
+            } catch (error: Exception) {
+                if (isCurrentListener(socket)) {
+                    TlsHealthProbe.recordServerFailure(error)
+                    Log.e(TAG, "Resume store maintenance failed", error)
+                }
+            }
+        }
+        acceptingScope.launch {
+            acceptLoop(socket, acceptingScope, resumeAccess)
         }
 
         return socket.localPort
@@ -139,7 +160,11 @@ class LocalTransferServer(
         }
     }
 
-    private suspend fun acceptLoop(server: ServerSocket, acceptingScope: CoroutineScope) {
+    private suspend fun acceptLoop(
+        server: ServerSocket,
+        acceptingScope: CoroutineScope,
+        resumeAccess: ResumeAccess
+    ) {
         while (isCurrentListener(server)) {
             try {
                 val client = server.accept()
@@ -156,7 +181,7 @@ class LocalTransferServer(
                     }
                     acceptingScope.launch {
                         try {
-                            if (isCurrentListener(server)) handleClient(server, client)
+                            if (isCurrentListener(server)) handleClient(server, client, resumeAccess)
                         } catch (error: Exception) {
                             if (isCurrentListener(server)) {
                                 TlsHealthProbe.recordServerFailure(error)
@@ -176,7 +201,7 @@ class LocalTransferServer(
         }
     }
 
-    private fun handleClient(server: ServerSocket, socket: Socket) {
+    private fun handleClient(server: ServerSocket, socket: Socket, resumeAccess: ResumeAccess) {
         socket.use { client ->
             val sslSocket = client as? SSLSocket
                 ?: error("Local transfer listener accepted a non-TLS socket")
@@ -280,7 +305,8 @@ class LocalTransferServer(
                     output = downloadOutput ?: output,
                     clientAddress = client.inetAddress.hostAddress ?: "unknown",
                     session = session,
-                    mutation = mutation
+                    mutation = mutation,
+                    resumeAccess = resumeAccess
                 )
 
                 if (downloadOutput == null) output.flush()
@@ -316,7 +342,8 @@ class LocalTransferServer(
         output: OutputStream,
         clientAddress: String,
         session: TransferSession,
-        mutation: TransferMutationScope
+        mutation: TransferMutationScope,
+        resumeAccess: ResumeAccess
     ) {
         val path = request.path
 
@@ -447,7 +474,7 @@ class LocalTransferServer(
                         "/upload/status/" + session.token + "/"
                     ).substringBefore('/')
 
-                uploadStatus(uploadId, output)
+                uploadStatus(uploadId, output, resumeAccess)
             }
 
             request.method == "POST" &&
@@ -458,7 +485,7 @@ class LocalTransferServer(
                     return
                 }
 
-                uploadChunk(request, input, output, mutation)
+                uploadChunk(request, input, output, mutation, resumeAccess)
             }
 
             request.method == "POST" &&
@@ -469,7 +496,7 @@ class LocalTransferServer(
                     return
                 }
 
-                cancelUpload(request, input, output)
+                cancelUpload(request, input, output, resumeAccess)
             }
 
             request.method == "POST" && path == "/upload/" + session.token -> {
@@ -1237,12 +1264,10 @@ class LocalTransferServer(
 
     private fun uploadStatus(
         uploadId: String,
-        output: OutputStream
+        output: OutputStream,
+        resumeAccess: ResumeAccess
     ) {
-        val status =
-            resumableUploadStore.status(
-                uploadId
-            )
+        val status = resumeAccess.access { status(uploadId) }
 
         if (status == null) {
             sendJson(
@@ -1264,7 +1289,8 @@ class LocalTransferServer(
         request: HttpRequest,
         input: InputStream,
         output: OutputStream,
-        mutation: TransferMutationScope
+        mutation: TransferMutationScope,
+        resumeAccess: ResumeAccess
     ) {
         val uploadId =
             request.headers["x-upload-id"]
@@ -1336,9 +1362,7 @@ class LocalTransferServer(
 
         if (
             offset == 0L &&
-            resumableUploadStore.status(
-                uploadId
-            ) == null &&
+            resumeAccess.access { status(uploadId) } == null &&
             !StorageUtils.canReceive(
                 context,
                 totalBytes
@@ -1367,8 +1391,8 @@ class LocalTransferServer(
             System.currentTimeMillis()
 
         try {
-            val status =
-                resumableUploadStore.writeChunk(
+            val status = resumeAccess.access {
+                writeChunk(
                     uploadId = uploadId,
                     requestedName = decodedName,
                     mimeType = mimeType,
@@ -1379,6 +1403,7 @@ class LocalTransferServer(
                         request.contentLength,
                     expectedSha256 = expectedHash
                 )
+            }
 
             sessionManager.updateProgress(
                 TransferProgress(
@@ -1474,7 +1499,8 @@ class LocalTransferServer(
     private fun cancelUpload(
         request: HttpRequest,
         input: InputStream,
-        output: OutputStream
+        output: OutputStream,
+        resumeAccess: ResumeAccess
     ) {
         val length =
             request.contentLength
@@ -1494,10 +1520,7 @@ class LocalTransferServer(
                 body
             )["uploadId"].orEmpty()
 
-        val cancelled =
-            resumableUploadStore.cancel(
-                uploadId
-            )
+        val cancelled = resumeAccess.access { cancel(uploadId) }
 
         sendJson(
             output,
