@@ -7,9 +7,11 @@ import android.app.Service
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import com.riccardopinato.inviaalpc.AppLanguageStore
 import com.riccardopinato.inviaalpc.AppText
@@ -32,6 +34,8 @@ class TransferForegroundService : Service() {
         const val ACTION_STOP =
             "com.riccardopinato.inviaalpc.action.STOP"
 
+        private const val EXTRA_SESSION_ID = "session_id"
+
         private const val CHANNEL_ID =
             "transfer_session"
 
@@ -44,7 +48,7 @@ class TransferForegroundService : Service() {
     }
 
     private val serviceScope =
-        CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val connectivityManager by lazy {
         getSystemService(ConnectivityManager::class.java)
@@ -54,31 +58,32 @@ class TransferForegroundService : Service() {
     private var networkGraceJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var networkCallbackRegistered = false
-    private var expectedIp: String? = null
+    // Main-confined health state; every new service start has its own ticket.
+    private val healthFence = SessionHealthFence()
     private var mismatchSinceMillis: Long? = null
 
     private val networkCallback =
         object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                evaluateNetwork()
+                scheduleNetworkEvaluation()
             }
 
             override fun onLost(network: Network) {
-                evaluateNetwork()
+                scheduleNetworkEvaluation()
             }
 
             override fun onCapabilitiesChanged(
                 network: Network,
                 networkCapabilities: android.net.NetworkCapabilities
             ) {
-                evaluateNetwork()
+                scheduleNetworkEvaluation()
             }
 
             override fun onLinkPropertiesChanged(
                 network: Network,
                 linkProperties: android.net.LinkProperties
             ) {
-                evaluateNetwork()
+                scheduleNetworkEvaluation()
             }
         }
 
@@ -93,11 +98,16 @@ class TransferForegroundService : Service() {
         flags: Int,
         startId: Int
     ): Int {
+        healthFence.observeStart(startId)
         when (intent?.action) {
             ACTION_STOP -> {
-                terminateSession(
-                    SessionEndReason.USER_STOP
-                )
+                val requestedId = intent?.getStringExtra(EXTRA_SESSION_ID)
+                val ticket = healthFence.active
+                if (ticket != null && ticket.sessionId == requestedId) {
+                    terminateSession(ticket, SessionEndReason.USER_STOP)
+                } else if (TransferRuntime.sessionManager.session.value == null) {
+                    stopSelf(startId)
+                }
                 return START_NOT_STICKY
             }
 
@@ -105,20 +115,23 @@ class TransferForegroundService : Service() {
                 val session =
                     TransferRuntime.sessionManager.session.value
                         ?: run {
-                            stopSelf()
+                            stopSelf(startId)
                             return START_NOT_STICKY
                         }
 
                 startForeground(
                     NOTIFICATION_ID,
-                    buildNotification()
+                    buildNotification(session.id)
                 )
 
-                expectedIp = session.localIp
+                sessionJob?.cancel()
+                networkGraceJob?.cancel()
+                networkGraceJob = null
+                val ticket = healthFence.begin(session.id, session.localIp, startId)
                 mismatchSinceMillis = null
                 ensureWakeLock()
                 registerNetworkCallback()
-                startSessionHealthLoop()
+                startSessionHealthLoop(ticket)
             }
         }
 
@@ -151,33 +164,34 @@ class TransferForegroundService : Service() {
         networkCallbackRegistered = false
     }
 
-    private fun startSessionHealthLoop() {
-        sessionJob?.cancel()
+    private fun isCurrent(ticket: SessionHealthFence.Ticket): Boolean =
+        healthFence.isCurrent(ticket, TransferRuntime.sessionManager.session.value?.id)
 
-        sessionJob =
-            serviceScope.launch {
-                while (true) {
-                    ensureWakeLock()
-
-                    val session =
-                        TransferRuntime.sessionManager.session.value
-                            ?: break
-
-                    if (session.isExpired()) {
-                        terminateSession(
-                            SessionEndReason.EXPIRED
-                        )
-                        break
-                    }
-
-                    evaluateNetwork()
-                    delay(HEALTH_CHECK_MS)
-                }
-            }
+    private fun scheduleNetworkEvaluation() {
+        serviceScope.launch {
+            healthFence.active?.let(::evaluateNetwork)
+        }
     }
 
-    private fun evaluateNetwork() {
-        val expected = expectedIp ?: return
+    private fun startSessionHealthLoop(ticket: SessionHealthFence.Ticket) {
+        sessionJob?.cancel()
+        sessionJob = serviceScope.launch {
+            while (isCurrent(ticket)) {
+                ensureWakeLock()
+                val session = TransferRuntime.sessionManager.session.value ?: break
+                if (session.isExpired()) {
+                    terminateSession(ticket, SessionEndReason.EXPIRED)
+                    break
+                }
+                evaluateNetwork(ticket)
+                delay(HEALTH_CHECK_MS)
+            }
+        }
+    }
+
+    private fun evaluateNetwork(ticket: SessionHealthFence.Ticket) {
+        if (!isCurrent(ticket)) return
+        val expected = ticket.expectedIp
         val observed =
             NetworkUtils.findLanIpv4(
                 applicationContext
@@ -192,7 +206,7 @@ class TransferForegroundService : Service() {
 
         if (mismatchSinceMillis == null) {
             mismatchSinceMillis =
-                System.currentTimeMillis()
+                SystemClock.elapsedRealtime()
         }
 
         if (networkGraceJob?.isActive == true) {
@@ -205,13 +219,14 @@ class TransferForegroundService : Service() {
                     NetworkRecoveryPolicy.DEFAULT_GRACE_MS
                 )
 
+                if (!isCurrent(ticket)) return@launch
                 val current =
                     NetworkUtils.findLanIpv4(
                         applicationContext
                     )
 
                 val since = mismatchSinceMillis
-                val now = System.currentTimeMillis()
+                val now = SystemClock.elapsedRealtime()
 
                 if (
                     NetworkRecoveryPolicy.graceExpired(
@@ -228,7 +243,7 @@ class TransferForegroundService : Service() {
                             SessionEndReason.IP_CHANGED
                         }
 
-                    terminateSession(reason)
+                    terminateSession(ticket, reason)
                 } else {
                     mismatchSinceMillis = null
                 }
@@ -236,17 +251,23 @@ class TransferForegroundService : Service() {
     }
 
     private fun terminateSession(
+        ticket: SessionHealthFence.Ticket,
         reason: SessionEndReason
     ) {
+        if (!isCurrent(ticket)) return
+        if (!TransferRuntime.stopEverythingIfSession(ticket.sessionId, reason)) return
+
+        healthFence.retire(ticket)
         sessionJob?.cancel()
         networkGraceJob?.cancel()
         unregisterNetworkCallback()
         releaseWakeLock()
 
-        TransferRuntime.stopEverything(reason)
-
         stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        // Ignored older-session Stop/null commands still consume Android
+        // start IDs. Stop up to the latest *delivered* command; a newer
+        // pending start is not accidentally stopped.
+        stopSelf(healthFence.latestStartId ?: ticket.startId)
     }
 
     private fun ensureWakeLock() {
@@ -287,13 +308,26 @@ class TransferForegroundService : Service() {
         startId: Int,
         fgsType: Int
     ) {
-        terminateSession(
-            SessionEndReason.ANDROID_TIMEOUT
+        // Android dataSync timeout is service-level, not a ticket timeout.
+        // Honor it even if the latest start was an ignored stale Stop or a
+        // successor runtime exists before its ACTION_START is delivered.
+        val timedOutSession = healthFence.retireForTimeout(
+            TransferRuntime.sessionManager.session.value?.id
         )
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf() // Android requires stopping this timed-out service.
+        sessionJob?.cancel()
+        networkGraceJob?.cancel()
+        unregisterNetworkCallback()
+        releaseWakeLock()
+        timedOutSession?.let {
+            TransferRuntime.stopEverythingIfSession(it, SessionEndReason.ANDROID_TIMEOUT)
+        }
         super.onTimeout(startId, fgsType)
     }
 
     override fun onDestroy() {
+        healthFence.active?.let(healthFence::retire)
         sessionJob?.cancel()
         networkGraceJob?.cancel()
         unregisterNetworkCallback()
@@ -304,7 +338,7 @@ class TransferForegroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun buildNotification() =
+    private fun buildNotification(sessionId: String) =
         NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(localized("app_name"))
@@ -331,6 +365,10 @@ class TransferForegroundService : Service() {
                         TransferForegroundService::class.java
                     ).apply {
                         action = ACTION_STOP
+                        // A PendingIntent from an old notification must not
+                        // acquire the successor's identity via UPDATE_CURRENT.
+                        data = Uri.parse("send-to-pc://session-stop/$sessionId")
+                        putExtra(EXTRA_SESSION_ID, sessionId)
                     },
                     PendingIntent.FLAG_UPDATE_CURRENT or
                         PendingIntent.FLAG_IMMUTABLE
