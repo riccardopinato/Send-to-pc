@@ -29,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -496,26 +497,51 @@ private fun SendScreen(
     onDismissError: () -> Unit,
     onStart: () -> Unit
 ) {
+    val hasExtras = text.isNotEmpty() || link.isNotEmpty()
+    var showExtras by rememberSaveable { mutableStateOf(hasExtras) }
+    // Externally supplied drafts also open the editor. Clearing a draft
+    // should not collapse its focused field while the user is editing.
+    LaunchedEffect(hasExtras) {
+        if (hasExtras) showExtras = true
+    }
+    val extrasVisible = optionalContentsAreVisible(showExtras, text, link)
     LazyColumn(
         modifier =
             modifier
                 .fillMaxSize()
                 .padding(horizontal = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
         contentPadding = PaddingValues(bottom = 24.dp)
     ) {
-        item {
-            PageHero(
-                eyebrow = tr("phone_pc"),
-                title = tr("connect_devices"),
-                subtitle = tr("connect_subtitle"),
-                iconRes = R.drawable.ic_devices,
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
+        item(key = "send_hero") {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-            )
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AppIcon(R.drawable.ic_devices, null, Modifier.size(28.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            tr("connect_devices"),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            tr("connect_subtitle"),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            }
         }
 
-        item {
+        item(key = "send_content_title") {
             Text(
                 tr("phone_content_optional"),
                 style = MaterialTheme.typography.titleMedium,
@@ -523,7 +549,7 @@ private fun SendScreen(
             )
         }
 
-        item {
+        item(key = "send_file_photo") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -533,7 +559,7 @@ private fun SendScreen(
                     modifier =
                         Modifier
                             .weight(1f)
-                            .height(64.dp)
+                            .heightIn(min = 54.dp)
                 ) {
                     AppIcon(
                         R.drawable.ic_file,
@@ -549,7 +575,7 @@ private fun SendScreen(
                     modifier =
                         Modifier
                             .weight(1f)
-                            .height(64.dp)
+                            .heightIn(min = 54.dp)
                 ) {
                     AppIcon(
                         R.drawable.ic_photo,
@@ -563,7 +589,7 @@ private fun SendScreen(
         }
 
         if (items.isNotEmpty()) {
-            item {
+            item(key = "send_selected_files") {
                 SelectedFilesCard(
                     items = items,
                     onRemove = onRemove
@@ -571,77 +597,99 @@ private fun SendScreen(
             }
         }
 
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(18.dp)
+        item(key = "send_optional_header") {
+            if (hasExtras) {
+                // A populated text/link draft must never be silently hidden.
+                Text(tr("other_content"), fontWeight = FontWeight.Bold)
+            } else {
+                TextButton(
+                    onClick = { showExtras = !showExtras },
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        tr("text"),
-                        fontWeight = FontWeight.Bold
-                    )
-
-                    Spacer(Modifier.height(10.dp))
-
-                    OutlinedTextField(
-                        value = text,
-                        onValueChange = onTextChange,
-                        modifier = Modifier.fillMaxWidth(),
-                        minLines = 3,
-                        maxLines = 8,
-                        placeholder = {
-                            Text(tr("text_hint"))
-                        }
-                    )
+                    Text(tr(if (extrasVisible) "hide_other_content" else "other_content"))
                 }
             }
         }
 
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(18.dp)
+        if (extrasVisible) {
+            item(key = "send_optional_text") {
+                Card(
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier.padding(18.dp)
                     ) {
-                        AppIcon(
-                            R.drawable.ic_link,
-                            null,
-                            Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
                         Text(
-                            tr("link"),
+                            tr("text"),
                             fontWeight = FontWeight.Bold
                         )
+
+                        Spacer(Modifier.height(10.dp))
+
+                        OutlinedTextField(
+                            value = text,
+                            onValueChange = {
+                                showExtras = true
+                                onTextChange(it)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 3,
+                            maxLines = 8,
+                            placeholder = {
+                                Text(tr("text_hint"))
+                            }
+                        )
                     }
+                }
+            }
 
-                    Spacer(Modifier.height(10.dp))
-
-                    OutlinedTextField(
-                        value = link,
-                        onValueChange = onLinkChange,
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        keyboardOptions =
-                            KeyboardOptions(
-                                keyboardType = KeyboardType.Uri
-                            ),
-                        placeholder = {
-                            Text("https://...")
+            item(key = "send_optional_link") {
+                Card(
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AppIcon(
+                                R.drawable.ic_link,
+                                null,
+                                Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                tr("link"),
+                                fontWeight = FontWeight.Bold
+                            )
                         }
-                    )
+
+                        Spacer(Modifier.height(10.dp))
+
+                        OutlinedTextField(
+                            value = link,
+                            onValueChange = {
+                                showExtras = true
+                                onLinkChange(it)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            keyboardOptions =
+                                KeyboardOptions(
+                                    keyboardType = KeyboardType.Uri
+                                ),
+                            placeholder = {
+                                Text("https://...")
+                            }
+                        )
+                    }
                 }
             }
         }
 
         error?.let {
-            item {
+            item(key = "send_error") {
                 ErrorCard(
                     text = it,
                     onDismiss = onDismissError
@@ -649,18 +697,18 @@ private fun SendScreen(
             }
         }
 
-        item {
+        item(key = "send_connect") {
             Button(
                 onClick = onStart,
                 enabled = !preparing,
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .height(56.dp),
+                        .heightIn(min = 56.dp),
                 shape = RoundedCornerShape(18.dp)
             ) {
                 AppIcon(
-                    R.drawable.ic_qr,
+                    R.drawable.ic_devices,
                     null,
                     Modifier.size(22.dp)
                 )
@@ -676,6 +724,9 @@ private fun SendScreen(
         }
     }
 }
+
+internal fun optionalContentsAreVisible(expanded: Boolean, text: String, link: String): Boolean =
+    expanded || text.isNotEmpty() || link.isNotEmpty()
 
 @Composable
 private fun SelectedFilesCard(
