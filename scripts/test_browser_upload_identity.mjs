@@ -42,16 +42,22 @@ function fixture(content, size = content.length, name = 'same.bin') {
   });
 }
 function makeBrowser(crypto, records = new Map(), opts = {}) {
-  const probes = [], chunks = [];
+  const probes = [], chunks = [], cancels = [];
   let ackLost = false;
   const sandbox = {
     CHUNK_SIZE, HASH_CLIENT_LIMIT, TextEncoder, Uint8Array, WeakMap,
     window: {crypto}, crypto, AbortController, setTimeout, clearTimeout,
     I: labels, humanBytes: String, fmt: (label, amount) => label + amount,
     waitWhilePaused: async () => {},
-    cancelRemote: async () => {},
-    fetchUploadStatus: async (id, total) => {
+    cancelRemote: async (id) => {
+      cancels.push(id);
+      // Model existing server semantics: cancellation is best effort, and a
+      // completed receipt is not removable. This is not a MediaStore test.
+      if (opts.onCancel) await opts.onCancel(id, records);
+    },
+    fetchUploadStatus: async (id, total, signal) => {
       probes.push(id);
+      if (opts.onProbe) await opts.onProbe(id, signal);
       const r = records.get(id);
       return {id, total, received: r?.received ?? 0, completed: r?.received === total, sha256: r?.sha256 ?? null};
     },
@@ -75,7 +81,7 @@ function makeBrowser(crypto, records = new Map(), opts = {}) {
     },
   };
   runInNewContext(code, sandbox);
-  return {...sandbox.api, records, probes, chunks};
+  return {...sandbox.api, records, probes, chunks, cancels};
 }
 function row() {
   return {pause:{},cancel:{},meta:{textContent:''},hash:{textContent:''}};
@@ -153,4 +159,42 @@ ck(vresult.alreadyCompleted===true && vtransfer.chunks.length===1,'known exact c
 await assert.rejects(makeBrowser(webcrypto,new Map(),{wrongHash:true}).uploadResumable(a,row()),/hash_mismatch/);checks++;
 ck(source.includes("row.resumeAcrossSelection?I.notTransferred:I.notTransferredRestart"),'failure copy distinguishes selection-only');
 ck(source.includes("e.message==='upload_identity_unavailable'?I.identityUnavailable"),'identity failure is surfaced');
+// Cancelling during the very first authenticated status probe must still
+// attempt cleanup by exact secure ID. At this point no local offset/POST exists.
+for (const initial of ['partial','missing','completed']) {
+  let probeStarted, releaseCancel;
+  const started = new Promise(resolve => { probeStarted = resolve; });
+  const heldCancel = new Promise(resolve => { releaseCancel = resolve; });
+  const receiver = makeBrowser(webcrypto, new Map(), {
+    onProbe: (id, signal) => new Promise((resolve,reject) => {
+      signal.addEventListener('abort', () => reject(new DOMException('Aborted','AbortError')), {once:true});
+      probeStarted(id);
+    }),
+    onCancel: async (id, records) => {
+      await heldCancel;
+      if (initial === 'partial') records.delete(id);
+    }
+  });
+  const id = await receiver.stableUploadId(a, ha);
+  if (initial !== 'missing') receiver.records.set(id, {
+    received: initial === 'completed' ? a.size : 2,
+    segments: [a.marker], sha256: initial === 'completed' ? ha : null
+  });
+  const cancelledRow = row();
+  let settled = false;
+  const upload = receiver.uploadResumable(a,cancelledRow);
+  const observed = assert.rejects(upload,/cancelled/).then(() => { settled = true; });
+  ck(await started===id,'cancel scenario reaches exact initial receiver probe: '+initial);
+  cancelledRow.cancel.onclick();
+  cancelledRow.cancel.onclick();
+  // Let the abort settle and enter the production finally block.
+  await new Promise(resolve=>setImmediate(resolve));
+  ck(receiver.cancels.length===1 && receiver.cancels[0]===id,'one exact cancel attempt before first receipt: '+initial);
+  ck(receiver.chunks.length===0,'no upload POST after first-probe cancel: '+initial);
+  ck(!settled,'batch completion waits for bounded remote cancellation: '+initial);
+  releaseCancel();
+  await observed;
+  ck(initial==='completed' ? receiver.records.has(id) : !receiver.records.has(id),
+    'receiver model preserves completed record or removes only partial: '+initial);
+}
 console.log('PASS browser identity checks: '+checks);
