@@ -1,22 +1,22 @@
 # Store release checklist — Send to PC
 
-**Status verified from source:** 2026-12-09. **STORE READY: BLOCKED.** Release Kit v1 remains declaration-only.
+**Source proposal reconciliation:** 2026-12-30 (historical evidence below retained). **STORE READY: BLOCKED.** Release Kit v1 remains declaration-only.
 
 | Identity | Source evidence |
 | --- | --- |
 | Canonical repo | `riccardopinato/Send-to-pc` |
-| `main` source baseline | `eeab25b52dfe963938d02df6b424c22f77738c46` |
+| Source proposal base (current reviewed main) | `b43000275ac503ad14acecfb3119c5399b9f3629` |
 | Android package | `com.riccardopinato.inviaalpc` |
-| `app/build.gradle.kts` on this SHA | `versionName=1.27.3`, `versionCode=36`, `targetSdk=36` |
+| Proposed source reservation, not signed/frozen | `versionName=1.28.5`, `versionCode=49`, `targetSdk=36`; conditional on confirmed maximum distributed/reserved code |
 | Source manifest | `release-kit/manifest.json`: 12 NOT_VERIFIED, 2 NOT_APPLICABLE |
 | Latest signed QA branch | `qa-signed/1284-consolidated-no-physical`: **v1.28.4 / code 48**, source `43adf38b087d847235210f1dadbeb86dbb056d88`, Android release run `47346848904` SUCCESS; QA/test ads only, no physical proof |
-| Current Store candidate | **NOT SELECTED**: neither `main` v1.27.3 nor signed QA v1.28.4 is certified for Play Store |
+| Current Store candidate | **NOT SELECTED**: proposed source 1.28.5 is not a signed/admitted release, and historical signed QA 1.28.4 is not Play-ready |
 
 ## Historical release evidence — do not transfer the verdict to current source
 
 - v1.27.0 / code 33: production-signed RC, run `38247324555`; **real-device startup crash reported**, so this release is excluded.
 - v1.27.1 / code 34: signed replacement RC, run `38254139820`, but physical/device and Store checks remained open.
-- v1.27.3 / code 36: current `main` source, **not** latest work across branches.
+- v1.27.3 / code 36: reviewed main source baseline `b43000275ac503ad14acecfb3119c5399b9f3629`, before proposed reservation; not latest signed version across branches.
 - v1.28.2 / code 46: signed QA source `88196d7f504b4a41d9a617fd7f9a59dd43075b15`, successful release run `47225012390`.
 - v1.28.3 / code 47: signed QA source `78eb2869cddb7090ac1deb8ac20306d4d95a7310`, successful release run `47229260004`.
 - **v1.28.4 / code 48:** latest signed QA branch `qa-signed/1284-consolidated-no-physical` source `43adf38b087d847235210f1dadbeb86dbb056d88`, successful [Android release run 47346848904](https://github.com/riccardopinato/Send-to-pc/actions/runs/47346848904). The branch is deliberately **QA**, with `store_candidate=false`, not a Play-signed production candidate; its physical status is NOT VERIFIED. Do not misrepresent 1.27.3 as the latest developed build, or 1.28.4 as merged to main.
@@ -26,9 +26,9 @@
 ## P0 — source freeze and build identity
 
 - [ ] Reconcile the numerous open feature, browser-companion, transfer/security and R8 PRs; decide exactly which features are admitted into the candidate. Unmerged PR behavior must not be advertised as shipped.
-- [ ] Record final `main` commit SHA, package ID, `versionName`, `versionCode`, release build variant and manifest-merger/permission report.
+- [ ] Confirm the actual maximum distributed/reserved code and Console state before finalizing the proposed 1.28.5 / code 49 reservation (known signed QA floor 48); record final `main` commit SHA, package ID, `versionName`, `versionCode`, release build variant and manifest-merger/permission report.
 - [ ] Run exact-head unit, lint, dependency/security and relevant Android runtime tests; classify unrun device tests NOT_VERIFIED.
-- [ ] Run the existing **manual** `Android release` workflow with `store_candidate=true` only after release authorization and configuration, and record its run URL.
+- [ ] Use a separately authorized qualified **private** signing/artifact delivery path with the existing `store_candidate=true` contract after release authorization and configuration; record exact run/source evidence. The current public-repository `Android release` workflow publishes APK/AAB artifacts and must not be triggered (including its push branch prefixes) for private Internal delivery. This is not a waiver of signing or production AdMob checks.
 - [ ] Verify actual APK and AAB SHA-256, permanent upload certificate fingerprint, `store_candidate=true`, `admob_production_configured=true`; no demo ad IDs or debug signing.
 - [ ] Freeze **one** signed artifact identity for physical QA, Internal Testing and potential distribution. Rebuild invalidates physical evidence unless exact bytes/provenance are proved.
 

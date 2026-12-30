@@ -6,6 +6,8 @@ Current targetSdk: 36.
 
 The former v1.27.0 store-signed artifact failed physical startup; v1.27.1 replaced it. The newer v1.28.4 signed QA artifact has `store_candidate=false` and no physical certification, so cannot prove Store readiness for a future merged release. See `store/STORE_RELEASE_CHECKLIST.md` for current P0 gates. Do not claim features from unmerged browser/companion PRs in the production listing.
 
+Internal-first source proposal (30 December 2026): reviewed main baseline `b43000275ac503ad14acecfb3119c5399b9f3629`, version-only proposed **1.28.5 / code 49**, conditioned on confirming the maximum distributed/reserved code (known signed QA floor 48) and actual Console state. Not signed, uploaded or frozen. Start Internal testing only with an admitted exact privately delivered AAB and accepted upload identity; current public signed-artifact workflow must not be triggered for that private delivery. Source-only reservation does not certify features or permit production. See the updated checklist for scope and signing boundaries.
+
 ## App access
 
 - No account required.
