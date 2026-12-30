@@ -315,6 +315,77 @@ class LocalTransferContentInstrumentedTest {
         }
     }
 
+    @Test
+    fun resumableShortenedAcknowledgedPrefixCannotBePublishedButLongerTailCanRetry() {
+        val resolver = context.contentResolver
+        val prefix = byteArrayOf(11, 22, 33, 44)
+        val suffix = byteArrayOf(55, 66, 77, 88)
+        val whole = prefix + suffix
+        val prefs = context.getSharedPreferences("resumable_uploads", Context.MODE_PRIVATE)
+
+        for (shortened in listOf(true, false)) {
+            val id = "resume-prefix-" + UUID.randomUUID()
+            var fixtureUri: Uri? = null
+            var publicationCalls = 0
+            val store = ResumableUploadStore(context, false) { uri ->
+                publicationCalls++
+                publishPending(uri)
+            }
+            fun write(offset: Long, bytes: ByteArray) = store.writeChunk(
+                id, "$id.bin", "application/octet-stream", whole.size.toLong(),
+                offset, bytes.inputStream(), bytes.size.toLong(), null
+            )
+            try {
+                assertEquals(prefix.size.toLong(), write(0L, prefix).receivedBytes)
+                val records = JSONArray(prefs.getString("uploads", "[]"))
+                val entry = (0 until records.length())
+                    .map { records.getJSONObject(it) }
+                    .single { it.getString("id") == id }
+                val uri = Uri.parse(entry.getString("uri"))
+                fixtureUri = uri
+                assertEquals(1, isPending(uri))
+
+                // Change only this synthetic row. The persisted offset stays
+                // acknowledged; without a client SHA the final length cannot
+                // distinguish a hole from the original prefix.
+                requireNotNull(resolver.openFileDescriptor(uri, "rw")).use { descriptor ->
+                    java.io.FileOutputStream(descriptor.fileDescriptor).use { output ->
+                        if (shortened) {
+                            output.channel.truncate(2L)
+                        } else {
+                            output.channel.position(prefix.size.toLong())
+                            output.write(byteArrayOf(99, 98))
+                        }
+                        output.channel.force(false)
+                    }
+                }
+                val expectedSize = if (shortened) 2L else prefix.size.toLong() + 2L
+                assertEquals(expectedSize, requireNotNull(resolver.openFileDescriptor(uri, "r")).use { it.statSize })
+
+                if (shortened) {
+                    val failure = runCatching { write(prefix.size.toLong(), suffix) }.exceptionOrNull()
+                    assertEquals("File parziale non verificabile", failure?.message)
+                    assertEquals(0, publicationCalls)
+                    assertEquals(1, isPending(uri))
+                    assertEquals(prefix.size.toLong(), requireNotNull(store.status(id)).receivedBytes)
+                    assertArrayEquals(prefix.copyOf(2), requireNotNull(resolver.openInputStream(uri)).use { it.readBytes() })
+                } else {
+                    val receipt = write(prefix.size.toLong(), suffix)
+                    assertTrue(receipt.completed)
+                    assertEquals(1, publicationCalls)
+                    assertEquals(0, isPending(uri))
+                    assertEquals(whole.size.toLong(), receipt.receivedBytes)
+                    assertArrayEquals(whole, requireNotNull(resolver.openInputStream(uri)).use { it.readBytes() })
+                }
+            } finally {
+                // Remove only this random, test-owned row and reconcile its
+                // own ledger entry. Never clear shared upload metadata.
+                fixtureUri?.let { resolver.delete(it, null, null) }
+                runCatching { store.status(id) }
+            }
+        }
+    }
+
     private fun publishPending(uri: Uri): Int =
         context.contentResolver.update(uri, ContentValues().apply {
             put(MediaStore.Downloads.IS_PENDING, 0)
