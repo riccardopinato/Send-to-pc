@@ -10,6 +10,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.riccardopinato.inviaalpc.transfer.FileSelectionPolicy
+import com.riccardopinato.inviaalpc.transfer.FileSelectionWorkQueue
+import com.riccardopinato.inviaalpc.transfer.FileSelectionUiOwnership
 import com.riccardopinato.inviaalpc.transfer.LocalTransferServer
 import com.riccardopinato.inviaalpc.transfer.NetworkUtils
 import com.riccardopinato.inviaalpc.transfer.SharedItem
@@ -52,6 +54,7 @@ data class TransferUiState(
     val remainingSeconds: Long = 0L,
     val localIp: String? = null,
     val preparing: Boolean = false,
+    val selectingFiles: Boolean = false,
     val error: String? = null,
     val showOnboarding: Boolean = false,
     val language: AppLanguage = AppLanguage.EN,
@@ -100,6 +103,9 @@ class TransferViewModel(
         _uiState.asStateFlow()
 
     private var countdownJob: Job? = null
+    private val fileSelectionQueue = FileSelectionWorkQueue()
+    private val fileSelectionOwnership = FileSelectionUiOwnership()
+    private var pendingFileSelections = 0
 
     init {
         refreshNetwork()
@@ -123,6 +129,7 @@ class TransferViewModel(
                     sessionEndMessage(reason)
                         ?: return@collect
 
+                fileSelectionOwnership.errorChanged()
                 _uiState.value =
                     _uiState.value.copy(
                         error = message,
@@ -137,6 +144,7 @@ class TransferViewModel(
             .putString("last_section", section.name)
             .apply()
 
+        fileSelectionOwnership.navigationChanged()
         _uiState.value =
             _uiState.value.copy(
                 section = section,
@@ -199,6 +207,7 @@ class TransferViewModel(
     }
 
     fun clearError() {
+        fileSelectionOwnership.errorChanged()
         _uiState.value =
             _uiState.value.copy(
                 error = null
@@ -206,6 +215,7 @@ class TransferViewModel(
     }
 
     fun reportLocalNetworkPermissionDenied() {
+        fileSelectionOwnership.errorChanged()
         _uiState.value =
             _uiState.value.copy(
                 error =
@@ -223,37 +233,86 @@ class TransferViewModel(
     }
 
     fun addUris(uris: List<Uri>) {
+        enqueueFileSelection(uris, reuse = false)
+    }
+
+    private fun enqueueFileSelection(uris: List<Uri>, reuse: Boolean) {
         if (uris.isEmpty()) return
+        val requested = uris.toList()
+        val ownership = fileSelectionOwnership.capture()
+        pendingFileSelections++
+        _uiState.value = _uiState.value.copy(selectingFiles = true)
 
-        val current = _uiState.value
-        val result =
-            FileSelectionPolicy.select(
-                existingKeys = current.selectedItems.map { it.uri.toString() },
-                requested = uris,
-                maxSelected = TransferLimits.MAX_SELECTED_FILES,
-                key = { it.toString() },
-                resolve = { uri ->
-                    runCatching { SharedItemResolver.resolve(app, uri) }.getOrNull()
-                }
-            )
+        viewModelScope.launch {
+            try {
+                fileSelectionQueue.run(
+                    capture = { _uiState.value.selectedItems.map { it.uri.toString() } },
+                    work = { existingKeys ->
+                        // Every ContentResolver call may cross a slow provider IPC.
+                        // A history reuse requires the same readable-file preflight.
+                        if (reuse && !runCatching {
+                                app.contentResolver.openAssetFileDescriptor(requested.single(), "r")
+                                    ?.use { true } ?: false
+                            }.getOrDefault(false)
+                        ) {
+                            null
+                        } else {
+                            FileSelectionPolicy.select(
+                                existingKeys = existingKeys,
+                                requested = requested,
+                                maxSelected = TransferLimits.MAX_SELECTED_FILES,
+                                key = { it.toString() },
+                                resolve = { uri ->
+                                    runCatching { SharedItemResolver.resolve(app, uri) }.getOrNull()
+                                }
+                            )
+                        }
+                    },
+                    commit = { result ->
+                        if (result == null) {
+                            val latest = _uiState.value
+                            _uiState.value = latest.copy(
+                                error = fileSelectionOwnership.error(
+                                    ownership, latest.error, t("err_original_unreadable")
+                                )
+                            )
+                        } else {
+                            val warnings = buildList {
+                                if (result.failedCount > 0) {
+                                    add(
+                                        if (result.added.isEmpty()) t("err_file_access")
+                                        else t("err_file_partial", result.failedCount)
+                                    )
+                                }
+                                if (result.limitCount > 0) {
+                                    add(t("err_file_omitted_limit", result.limitCount, TransferLimits.MAX_SELECTED_FILES))
+                                }
+                            }
 
-        val warnings = buildList {
-            if (result.failedCount > 0) {
-                add(
-                    if (result.added.isEmpty()) t("err_file_access")
-                    else t("err_file_partial", result.failedCount)
+                            // Re-read UI state: text/link, navigation and removals can
+                            // change while provider IO is pending. Never restore a
+                            // stale list or overwrite unrelated state.
+                            val latest = _uiState.value
+                            _uiState.value = latest.copy(
+                                section = if (reuse) fileSelectionOwnership.navigation(
+                                    ownership, latest.section, HomeSection.SEND
+                                ) else latest.section,
+                                selectedItems = latest.selectedItems + result.added,
+                                error = fileSelectionOwnership.error(
+                                    ownership,
+                                    latest.error,
+                                    warnings.joinToString("\n").takeIf { it.isNotBlank() }
+                                )
+                            )
+                        }
+                    }
                 )
-            }
-            if (result.limitCount > 0) {
-                add(t("err_file_omitted_limit", result.limitCount, TransferLimits.MAX_SELECTED_FILES))
+            } finally {
+                pendingFileSelections--
+                _uiState.value =
+                    _uiState.value.copy(selectingFiles = pendingFileSelections > 0)
             }
         }
-
-        _uiState.value =
-            current.copy(
-                selectedItems = current.selectedItems + result.added,
-                error = warnings.joinToString("\n").takeIf { it.isNotBlank() }
-            )
     }
 
     fun removeItem(id: String) {
@@ -266,6 +325,7 @@ class TransferViewModel(
     }
 
     fun setSharedText(value: String) {
+        fileSelectionOwnership.errorChanged()
         _uiState.value =
             _uiState.value.copy(
                 sharedText =
@@ -277,6 +337,7 @@ class TransferViewModel(
     }
 
     fun setSharedLink(value: String) {
+        fileSelectionOwnership.errorChanged()
         _uiState.value =
             _uiState.value.copy(
                 sharedLink =
@@ -288,6 +349,9 @@ class TransferViewModel(
     }
 
     fun startSendSession() {
+        // A permission callback may arrive after file selection started.
+        // Never start a session from a partly resolved selection.
+        if (pendingFileSelections > 0) return
         val state = _uiState.value
 
         val normalizedLink =
@@ -299,6 +363,7 @@ class TransferViewModel(
             state.sharedLink.isNotBlank() &&
             normalizedLink == null
         ) {
+            fileSelectionOwnership.errorChanged()
             _uiState.value =
                 state.copy(
                     error =
@@ -336,6 +401,7 @@ class TransferViewModel(
         val ip = NetworkUtils.findLanIpv4(app)
 
         if (ip == null) {
+            fileSelectionOwnership.errorChanged()
             _uiState.value =
                 _uiState.value.copy(
                     localIp = null,
@@ -346,6 +412,7 @@ class TransferViewModel(
             return
         }
 
+        fileSelectionOwnership.errorChanged()
         _uiState.value =
             _uiState.value.copy(
                 localIp = ip,
@@ -397,6 +464,7 @@ class TransferViewModel(
                 SessionEndReason.SERVER_ERROR
             )
 
+            fileSelectionOwnership.errorChanged()
             _uiState.value =
                 _uiState.value.copy(
                     preparing = false,
@@ -476,6 +544,7 @@ class TransferViewModel(
                         entry.contentUri
 
                     if (uriString.isNullOrBlank()) {
+                        fileSelectionOwnership.errorChanged()
                         _uiState.value =
                             _uiState.value.copy(
                                 error =
@@ -525,6 +594,7 @@ class TransferViewModel(
             }.isSuccess
 
         if (!opened) {
+            fileSelectionOwnership.errorChanged()
             _uiState.value =
                 _uiState.value.copy(
                     error =
@@ -620,6 +690,7 @@ class TransferViewModel(
             }.isSuccess
 
         if (!shared) {
+            fileSelectionOwnership.errorChanged()
             _uiState.value =
                 _uiState.value.copy(
                     error =
@@ -636,6 +707,7 @@ class TransferViewModel(
         val uriString = entry.contentUri
 
         if (uriString.isNullOrBlank()) {
+            fileSelectionOwnership.errorChanged()
             _uiState.value =
                 _uiState.value.copy(
                     error = t("err_original_missing")
@@ -643,31 +715,7 @@ class TransferViewModel(
             return
         }
 
-        val uri = Uri.parse(uriString)
-
-        val readable =
-            runCatching {
-                app.contentResolver
-                    .openAssetFileDescriptor(uri, "r")
-                    ?.use { true }
-                    ?: false
-            }.getOrDefault(false)
-
-        if (!readable) {
-            _uiState.value =
-                _uiState.value.copy(
-                    error = t("err_original_unreadable")
-                )
-            return
-        }
-
-        _uiState.value =
-            _uiState.value.copy(
-                section = HomeSection.SEND,
-                error = null
-            )
-
-        addUris(listOf(uri))
+        enqueueFileSelection(listOf(Uri.parse(uriString)), reuse = true)
     }
 
     private fun startCountdown() {
