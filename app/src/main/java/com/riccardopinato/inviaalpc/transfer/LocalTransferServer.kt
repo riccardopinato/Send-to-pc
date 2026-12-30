@@ -2498,7 +2498,10 @@ async function uploadResumable(file,row){
     row.pause.disabled=true;
     row.cancel.disabled=true;
     if(state.probe)state.probe.abort();
-    if(state.sent||state.offset>0)state.cancelRequest=cancelRemote(uploadId);
+    // The first status probe may be resolving an existing receiver partial.
+    // Even before any local offset or POST, cancel this exact upload identity.
+    // The receiver preserves completed/ambiguous publications and treats absence as a no-op.
+    state.cancelRequest=cancelRemote(uploadId);
     if(state.xhr)state.xhr.abort();
     return state.cancelRequest;
   };
