@@ -26,9 +26,12 @@ data class ResumableUploadStatus(
 
 class ResumableUploadStore internal constructor(
     context: Context,
+    cleanupOnInit: Boolean,
     private val publishOverride: ((Uri) -> Int)?
 ) {
-    constructor(context: Context) : this(context, null)
+    constructor(context: Context) : this(context, true, null)
+    internal constructor(context: Context, publishOverride: ((Uri) -> Int)?) :
+        this(context, true, publishOverride)
     private val app = context.applicationContext
     private val resolver = app.contentResolver
     private val prefs =
@@ -58,8 +61,35 @@ class ResumableUploadStore internal constructor(
 
     init {
         load()
+        if (cleanupOnInit) cleanupForListener()
+    }
+
+    /** One ticket for each listening socket. Only the ledger monitor owns it. */
+    internal class ListenerMaintenance {
+        internal var complete = false
+    }
+
+    @Synchronized
+    private fun cleanupForListener() {
         cleanupOld()
         cleanupOrphanedPending()
+    }
+
+    /** Reserve freshness and maintenance before the specific ledger operation. */
+    @Synchronized
+    internal fun <T> withListenerMaintenance(
+        ticket: ListenerMaintenance,
+        isCurrent: () -> Boolean,
+        action: ResumableUploadStore.() -> T
+    ): T {
+        // Check after acquiring the monitor, not before waiting for a provider.
+        check(isCurrent()) { "Listener retired" }
+        if (!ticket.complete) {
+            cleanupForListener()
+            ticket.complete = true
+        }
+        check(isCurrent()) { "Listener retired" }
+        return action(this)
     }
 
     @Synchronized

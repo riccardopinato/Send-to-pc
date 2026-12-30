@@ -583,6 +583,183 @@ class LocalTransferContentInstrumentedTest {
     }
 
     @Test
+    fun replacementListenersShareResumableOffsetsAndPublicationReceipts() {
+        TransferRuntime.initialize(context)
+        val oldManager = TransferSessionManager(context)
+        val newManager = TransferSessionManager(context)
+        // Construct both listeners before either upload. This deterministically
+        // represents overlapping listener generations: the old implementation
+        // held separate snapshots even though both persisted the same key.
+        val oldServer = LocalTransferServer(context, oldManager)
+        val newServer = LocalTransferServer(context, newManager)
+        val idA = UUID.randomUUID().toString()
+        val idB = UUID.randomUUID().toString()
+        val bytesA = byteArrayOf(11, 12, 13, 14)
+        val bytesB = byteArrayOf(31, 32, 33, 34)
+        val fixtures = mutableSetOf<Uri>()
+        val prefs = context.getSharedPreferences("resumable_uploads", Context.MODE_PRIVATE)
+
+        fun stored(id: String): JSONObject? {
+            val records = JSONArray(prefs.getString("uploads", "[]"))
+            return (0 until records.length()).map { records.getJSONObject(it) }
+                .singleOrNull { it.getString("id") == id }
+        }
+
+        fun remember(id: String): Uri =
+            Uri.parse(requireNotNull(stored(id)).getString("uri")).also { fixtures.add(it) }
+
+        fun upload(session: TransferSession, sid: String, id: String,
+                   data: ByteArray, offset: Int, chunk: ByteArray): Response = request(
+            session.port, session.tlsFingerprintSha256, "POST",
+            "/upload/chunk/${session.token}", sid, mapOf(
+                "X-Upload-Id" to id,
+                "X-File-Size" to data.size.toString(),
+                "X-Chunk-Offset" to offset.toString(),
+                "X-File-Name" to "listener-$id.bin",
+                "X-File-Type" to "application/octet-stream",
+                "X-File-Sha256" to sha256(data)
+            ), chunk
+        )
+
+        fun status(session: TransferSession, sid: String, id: String): Response = request(
+            session.port, session.tlsFingerprintSha256, "GET",
+            "/upload/status/${session.token}/$id", sid
+        )
+
+        fun expectOffset(response: Response, count: Long, completed: Boolean) {
+            assertEquals(200, response.code)
+            val json = JSONObject(String(response.body))
+            assertEquals(count, json.getLong("received"))
+            assertEquals(completed, json.getBoolean("completed"))
+        }
+
+        try {
+            val oldPort = oldServer.start("127.0.0.1")
+            val oldSession = oldManager.create(
+                "127.0.0.1", oldPort, oldServer.certificateFingerprintSha256,
+                emptyList(), null, null
+            )
+            val oldSid = authenticate(oldPort, oldSession)
+
+            val newPort = newServer.start("127.0.0.1")
+            val newSession = newManager.create(
+                "127.0.0.1", newPort, newServer.certificateFingerprintSha256,
+                emptyList(), null, null
+            )
+            val newSid = authenticate(newPort, newSession)
+
+            val first = upload(oldSession, oldSid, idA, bytesA, 0, bytesA.copyOfRange(0, 2))
+            val uriA = remember(idA)
+            expectOffset(first, 2, false)
+            val second = upload(newSession, newSid, idB, bytesB, 0, bytesB.copyOfRange(0, 2))
+            val uriB = remember(idB)
+            expectOffset(second, 2, false)
+
+            // Baseline red: B persists a snapshot that omits A. Both IDs must
+            // remain in the durable ledger and visible through either listener.
+            assertEquals(uriA.toString(), stored(idA)?.getString("uri"))
+            assertEquals(uriB.toString(), stored(idB)?.getString("uri"))
+            expectOffset(status(newSession, newSid, idA), 2, false)
+            expectOffset(status(oldSession, oldSid, idB), 2, false)
+
+            expectOffset(upload(newSession, newSid, idA, bytesA, 2, bytesA.copyOfRange(2, 4)), 4, true)
+            expectOffset(upload(oldSession, oldSid, idB, bytesB, 2, bytesB.copyOfRange(2, 4)), 4, true)
+
+            // Replay the final chunk via the other listener: publication must
+            // keep the exact row identity, hash and bytes, never allocate again.
+            expectOffset(upload(oldSession, oldSid, idA, bytesA, 2, bytesA.copyOfRange(2, 4)), 4, true)
+            expectOffset(upload(newSession, newSid, idB, bytesB, 2, bytesB.copyOfRange(2, 4)), 4, true)
+            assertEquals(uriA, remember(idA))
+            assertEquals(uriB, remember(idB))
+            assertEquals(0, isPending(uriA))
+            assertEquals(0, isPending(uriB))
+            assertEquals(sha256(bytesA), stored(idA)?.getString("final"))
+            assertEquals(sha256(bytesB), stored(idB)?.getString("final"))
+            assertArrayEquals(bytesA, context.contentResolver.openInputStream(uriA)!!.use { it.readBytes() })
+            assertArrayEquals(bytesB, context.contentResolver.openInputStream(uriB)!!.use { it.readBytes() })
+        } finally {
+            oldServer.stop()
+            newServer.stop()
+            // Only exact per-test URIs obtained from the synthetic records.
+            fixtures.forEach { context.contentResolver.delete(it, null, null) }
+            val ledger = TransferRuntime.resumableUploadStore()
+            // Reconcile those two unique IDs in the shared runtime ledger.
+            // No direct store construction or global preference clearing.
+            runCatching { ledger.status(idA) }
+            runCatching { ledger.status(idB) }
+            oldManager.destroy()
+            newManager.destroy()
+        }
+    }
+
+    @Test
+    fun replacementListenerAcceptsNonResumableRoutesWhileOldLedgerIsStalled() {
+        TransferRuntime.initialize(context)
+        val oldManager = TransferSessionManager(context)
+        val newManager = TransferSessionManager(context)
+        val oldServer = LocalTransferServer(context, oldManager)
+        val newServer = LocalTransferServer(context, newManager)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val holderFailure = java.util.concurrent.atomic.AtomicReference<Throwable?>()
+        var holder: Thread? = null
+
+        try {
+            val oldPort = oldServer.start("127.0.0.1")
+            val oldSession = oldManager.create(
+                "127.0.0.1", oldPort, oldServer.certificateFingerprintSha256,
+                emptyList(), null, null
+            )
+            val oldSid = authenticate(oldPort, oldSession)
+            // Ensure the old listener's ledger maintenance finished first.
+            val absentId = UUID.randomUUID().toString()
+            assertEquals(404, request(oldPort, oldSession.tlsFingerprintSha256, "GET",
+                "/upload/status/${oldSession.token}/$absentId", oldSid).code)
+
+            val ledger = TransferRuntime.resumableUploadStore()
+            // Deterministically model an old blocking provider operation by
+            // reserving the real resumable ledger monitor, without touching
+            // MediaStore or shared preference metadata in this test.
+            holder = Thread {
+                try {
+                    synchronized(ledger) {
+                        entered.countDown()
+                        check(release.await(30, TimeUnit.SECONDS)) { "Test ledger reservation timed out" }
+                    }
+                } catch (error: Throwable) {
+                    holderFailure.set(error)
+                }
+            }.also { it.start() }
+            assertTrue("Old ledger reservation not acquired", entered.await(5, TimeUnit.SECONDS))
+            oldServer.stop()
+
+            val newPort = newServer.start("127.0.0.1")
+            val newSession = newManager.create(
+                "127.0.0.1", newPort, newServer.certificateFingerprintSha256,
+                emptyList(), null, null
+            )
+            // R1 would time out on quick-auth because its accept loop waited
+            // for cleanup. Neither authentication nor dashboard needs ledger.
+            val newSid = authenticate(newPort, newSession)
+            val dashboard = request(newPort, newSession.tlsFingerprintSha256, "GET",
+                "/s/${newSession.token}", newSid)
+            assertEquals(200, dashboard.code)
+            assertTrue("Reservation released too early", holder?.isAlive == true)
+        } finally {
+            // Retire while the asynchronous maintenance is still waiting;
+            // it must check listener identity inside the acquired monitor.
+            newServer.stop()
+            oldServer.stop()
+            release.countDown()
+            holder?.join(5_000)
+            oldManager.destroy()
+            newManager.destroy()
+        }
+        assertTrue("Reservation thread did not terminate", holder?.isAlive != true)
+        assertTrue("Reservation thread failed: " + holderFailure.get(), holderFailure.get() == null)
+    }
+
+    @Test
     fun browserToPhoneRecoversWhenProviderEvictsPendingItem() {
         TransferRuntime.initialize(context)
         val bytes = ByteArray(4096) { i -> ((i * 43 + 11) and 255).toByte() }
