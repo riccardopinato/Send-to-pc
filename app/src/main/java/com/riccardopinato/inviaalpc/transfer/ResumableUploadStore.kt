@@ -212,6 +212,13 @@ class ResumableUploadStore internal constructor(
                     FileOutputStream(descriptor.fileDescriptor)
                         .channel
                         .use { channel ->
+                            // The ledger offset is an acknowledged byte count, not
+                            // proof that those bytes still exist in the provider.
+                            // Seeking beyond a shortened file would create a zero
+                            // hole and could publish corrupt data without a client hash.
+                            // Allow a longer unacknowledged tail from an interrupted
+                            // retry; the next chunk overwrites it at the known offset.
+                            check(channel.size() >= offset) { "File parziale non verificabile" }
                             channel.position(offset)
 
                             val buffer = ByteArray(CHUNK_IO_BUFFER)

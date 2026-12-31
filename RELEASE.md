@@ -66,6 +66,12 @@ Per Google Play questa chiave viene usata come **upload key**. Se Play App Signi
 
 The checked-in `app/build.gradle.kts` on `main@eeab25b52dfe963938d02df6b424c22f77738c46` declares **v1.27.3 / code 36**, but **newer signed QA builds exist on separate branches**, up to **v1.28.4 / code 48** (`qa-signed/1284-consolidated-no-physical`, source `43adf38b087d847235210f1dadbeb86dbb056d88`, successful run [47346848904](https://github.com/riccardopinato/Send-to-pc/actions/runs/47346848904)). That QA lane uses `store_candidate=false` and does not prove physical or Play acceptance. No signed APK/AAB or physical acceptance for this **exact source SHA** is established in this document. The v1.27.0 and v1.27.1 fingerprints and workflow runs below are immutable historical evidence; they must never be treated as the current release identity. The v1.27.0 APK failed physical startup; v1.27.1 was a signed follow-up candidate with physical gates still open. See `store/STORE_RELEASE_CHECKLIST.md` before selecting a new release candidate.
 
+## Internal testing source proposal — 30 December 2026
+
+A version-only source proposal is anchored on reviewed `main@b43000275ac503ad14acecfb3119c5399b9f3629`: **1.28.5 / code 49**. It preserves current application behavior and the Next-Gen GMA dependency; the historical 1.28.4 QA branch adds only its older version reservation and is not merged. The documented signed QA floor is code 48. Code 49 is conditional on confirming the highest distributed/reserved version and live Console state before any signed build or upload; a higher discovered code requires a new reservation. This is not a frozen or signed Play candidate and no new binary, Play upload, physical approval or Store certification is implied. Unmerged remote/companion experiments remain outside scope.
+
+The production/upload signer and configured AdMob evidence must be verified for the eventual exact candidate. Do not trigger the current public-repository signed workflow (including a push to its release branch prefixes) for private Internal delivery; use a separately authorized qualified private artifact/signing path without weakening the existing release gates. Store publication remains a separate decision.
+
 ## Historical Store candidate evidence
 
 **STORE CANDIDATE GENERATED / PRODUCTION SIGNING VERIFIED — v1.27.0 (historical, failed physical startup)**
