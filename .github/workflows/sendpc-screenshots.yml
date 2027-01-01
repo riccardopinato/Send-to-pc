@@ -1,0 +1,60 @@
+name: Send to PC — screenshot-only offline partial UI
+on:
+  push:
+    branches: [ci/sendpc-screenshot-only-20270101-r31]
+    paths:
+      - '.github/workflows/sendpc-screenshots.yml'
+      - 'scripts/sendpc_screenshots.py'
+permissions:
+  contents: read
+concurrency:
+  group: sendpc-screenshot-only
+  cancel-in-progress: false
+jobs:
+  capture:
+    if: github.repository == 'riccardopinato/Send-to-pc' && github.event_name == 'push' && github.ref == 'refs/heads/ci/sendpc-screenshot-only-20270101-r31'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify scope and deterministic oracle
+        run: |
+          python3 scripts/sendpc_screenshots.py --scope
+          python3 scripts/sendpc_screenshots.py --self-test
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Capture actual offline UI without any session
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_4
+          emulator-boot-timeout: 600
+          disable-animations: true
+          script: python3 scripts/sendpc_screenshots.py --capture
+      - name: Upload only four raw captured PNGs
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: sendpc-screenshots-${{ github.sha }}
+          path: |
+            build/sendpc-screenshots/01-istruzioni.png
+            build/sendpc-screenshots/02-connetti-offline.png
+            build/sendpc-screenshots/03-testo-link-offline.png
+            build/sendpc-screenshots/04-guida-rete.png
+          if-no-files-found: error
+          retention-days: 7
