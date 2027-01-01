@@ -114,11 +114,16 @@ class TransferViewModel(
             session.collect { active ->
                 if (active == null) {
                     countdownJob?.cancel()
+                    countdownJob = null
                     _uiState.value =
                         _uiState.value.copy(
                             remainingSeconds = 0L,
                             preparing = false
                         )
+                } else if (countdownJob?.isActive != true) {
+                    // The foreground transfer can outlive this ViewModel.
+                    // Observe the current session on re-entry, not just creation.
+                    startCountdown()
                 }
             }
         }
@@ -452,8 +457,6 @@ class TransferViewModel(
                         TransferForegroundService.ACTION_START
                 }
             )
-
-            startCountdown()
 
             _uiState.value =
                 _uiState.value.copy(
