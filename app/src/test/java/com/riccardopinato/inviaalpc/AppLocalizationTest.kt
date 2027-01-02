@@ -210,6 +210,24 @@ class AppLocalizationTest {
     }
 
     @Test
+    fun settingsLegalKeysResolveInEverySupportedLanguage() {
+        val keys = listOf(
+            "legal_data_title", "legal_data_summary", "legal_data_open",
+            "legal_support_note", "legal_support", "legal_browser_missing",
+            "legal_copy_hint", "legal_close", "legal_disclosure", "legal_not_policy"
+        )
+        AppLanguage.entries.forEach { language ->
+            keys.forEach { key ->
+                val label = AppText.get(language, key)
+                assertTrue(
+                    "$key missing for ${language.code}",
+                    label.isNotBlank() && label != key
+                )
+            }
+        }
+    }
+
+    @Test
     fun unknownKeyFallsBackToKey() {
         assertEquals(
             "unknown_key",
